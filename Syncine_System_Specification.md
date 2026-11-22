@@ -379,6 +379,36 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 - Background 維護跨模式（`DEFAULT` / `CUSTOM_IP` / `P2P`）通用脫敏事件環形緩衝區（FIFO 40 筆），與 Offscreen P2P 診斷日誌合併匯出至統一診斷報告 (`GET_P2P_DIAGNOSTIC` / `GET_DIAGNOSTIC_REPORT`)。
 - 當偵測到衝突時，Content Script 透過 `BG_PLAYBACK_CONFLICT_DETECTED` 通知 Background 更新 `roomState.playbackConflict`，Popup 控制面板動態呈現溫和之琥珀色衝突提示橫幅，引導使用者停用同類擴充套件，並可一鍵「複製脫敏衝突報告」或「回報問題至 GitHub」。
 
+#### 5.6.4 分類化問題回報契約、GitHub 統一格式與 UI 進入點規範 (目標版本: v2.11.0)
+為使所有異常反應皆能精準歸檔並統一導向官方 GitHub Issues (`https://github.com/s9000008/Syncine/issues/new`) 處理，系統定義三大業務問題分類與標準化遙測格式：
+
+1. **問題分類與 GitHub Label 映射 (`ReportCategory`)**：
+   - **`PLATFORM_COMPAT`（平台支援與適配異常）**：支援網站無法偵測 `<video>`、選集／上下集連播失效、控制權衝突 (`ERR_PLAYBACK_CONTENTION`)、申請支援新串流平台。
+     - Title：`[Platform Compat] <hostname> - <errorCode | 平台適配問題>` | Labels：`bug,compatibility`
+   - **`SYNC_BEHAVIOR`（影音同步與房間異常）**：Play / Pause / Seek 未同步、心跳 5 秒容差未拉齊、緩衝／廣告保護異常、換集跳轉失敗、60 秒寬限回魂或 30 秒房主轉移異常。
+     - Title：`[Sync Behavior] [<mode>] <errorCode | 同步行為異常>` | Labels：`bug,sync`
+   - **`P2P_CONNECTION`（P2P 與網路連線異常）**：PeerJS 信令失敗 (`ERR_P2P_SIGNAL_FAILED`)、ICE 打洞逾時 (`ERR_P2P_TIMEOUT`)、連線中斷 (`ERR_P2P_CONNECTION_LOST`)、中繼或自架伺服器無法連線 (`ERR_SERVER_*`)。
+     - Title：`[P2P Connection] <errorCode> 連線異常回報` | Labels：`bug,p2p`
+   - **防無效誤報邊界**：`NON_REPORTABLE_ERROR_CODES`（如 `ERR_AUDIT_REJECTED`、`ERR_INVALID_CODE`、`ERR_ROOM_NOT_FOUND`、`ERR_ROOM_FULL` 等正常業務校驗提示）不主動呈現錯誤回報按鈕。
+
+2. **GitHub Issue 統一 Markdown 報告骨架與分類專屬遙測**：
+   - **共同基礎區段**：
+     1. `### 📌 問題分類與現象描述`：回報類別（`ReportCategory`）、選填使用者簡述（經 `sanitizeLog` 脫敏，上限 200 字元）、重現步驟模板、預期與實際現象空白欄。
+     2. `### 🧩 執行環境與系統摘要`：套件版本（`Syncine vX.Y.Z`）、瀏覽器與 OS 大類（不含精細指紋）、連線模式、房間角色與遮蔽後房號（`X7***B2`）、觸發代碼、ISO-8601 時間戳。
+   - **分類專屬遙測區段 (`### 🔍 分類專屬診斷遙測`)**：
+     - `PLATFORM_COMPAT`：僅保留目前分頁 `hostname`（**嚴禁夾帶 pathname / search / hash**）、`platformId` 與支援狀態（正式／通用彩蛋／未收錄）、`playbackConflict` 衝突狀態與近 10 筆 `CONTENTION` 事件。
+     - `SYNC_BEHAVIOR`：房間成員狀態與近 15 筆 `SYNC` / `SESSION` / `CONTENTION` 背景狀態機脫敏事件軌跡（含 `deltaMs` 與狀態翻轉）。
+     - `P2P_CONNECTION`：重試次數、`P2PStatus`、ICE 候選者計數摘要（`host` / `srflx` / `relay`）、近 15 筆 `p2pLogger` 分階段脫敏日誌與背景 `SESSION` 事件。
+   - **URL 長度安全截斷與剪貼簿備援**：預填 URL 之 `body` 參數若超過 `3500` 字元，URL 內自動截斷日誌僅保留摘要與最後 8 筆關鍵事件（標記 `truncated: true`），同時仍將**完整未截斷脫敏報告**寫入剪貼簿並於 Popup 提示使用者可 `Ctrl+V` 補貼。
+   - **GitHub 儲存庫配套**：於 `.github/ISSUE_TEMPLATE/` 建置對應範本（`platform-compat.yml`、`sync-behavior.yml`、`p2p-connection.yml`）以統一人工開單與擴充套件跳轉格式。
+
+3. **Popup UI 五大回報進入點規範（1 常駐分流 ＋ 4 情境快捷）**：
+   - **入口 1（常駐）— 底部 `footerFeedbackBtn`（「問題回報」）**：點擊開啟輕量級「回報分類選擇器」，提供上述 3 大分類單選與 1 欄選填簡述，送出後依選擇組裝對應格式並開啟 GitHub Issue。
+   - **入口 2（情境）— `TabStatusBanner` 展開後之「支援平台清單」底部**：提供「回報此網站支援／適配問題」小型連結，點擊直接預選 `PLATFORM_COMPAT` 並自動注入當前分頁之脫敏 `hostname` 與 `platformId`。
+   - **入口 3（情境）— `TabStatusBanner` 重連／斷線橫幅 (`RECONNECTING` / `DISCONNECTED`)**：橫幅右側配置「回報連線」快捷鈕，點擊直接預選 `P2P_CONNECTION`。
+   - **入口 4（情境）— `ActiveRoomPanel` 房間狀態列**：提供低侵入性「同步異常？」快捷連結（系統未跳錯誤但體感不同步時使用），點擊開啟分類器並預設高亮 `SYNC_BEHAVIOR`。
+   - **入口 5（自動分流）— `DiagnosticActions` 與 `ContentionAlertBanner`**：依 `lastErrorCode` 自動映射分類直達 GitHub（`ERR_P2P_*` / `ERR_SERVER_*` → `P2P_CONNECTION`；`ERR_PLAYBACK_CONTENTION` → `PLATFORM_COMPAT`；其餘同步異常 → `SYNC_BEHAVIOR`），無需二次選擇。
+
 ---
 
 ## 6. Chrome Extension MV3 限制與保活架構 (Keep-Alive)
@@ -554,6 +584,27 @@ export type P2PDataMessage =
   | { type: 'REDIRECT_ROOM'; targetUrl: string }
   | { type: 'TOGGLE_PERMISSION'; allowGuestControl: boolean }
   | { type: 'MEMBER_COUNT_UPDATE'; count: number };
+
+// 9. 分類化問題回報與診斷匯出契約 (v2.11.0 規格)
+export type ReportCategory = 'PLATFORM_COMPAT' | 'SYNC_BEHAVIOR' | 'P2P_CONNECTION';
+
+export interface DiagnosticReportRequestPayload {
+  category?: ReportCategory; // 未指定時由 Background 依 errorCode 自動推斷
+  errorCode?: string;
+  hostname?: string;         // 僅限純網域 (不含 path/query/hash)
+  platformId?: string;
+  isSupportedSite?: boolean;
+  userSummary?: string;      // 選填一句話現象簡述 (經 sanitizeLog 處理，上限 200 字元)
+}
+
+export interface UnifiedDiagnosticReport {
+  category: ReportCategory;
+  markdownReport: string;    // 完整脫敏 Markdown (供寫入剪貼簿)
+  githubIssueUrl: string;    // 含長度安全截斷保護之 GitHub pre-filled URL
+  errorCode: string;
+  contentionDetected: boolean;
+  truncated?: boolean;       // 當 URL body 超過 3500 字元自動精簡時標記為 true
+}
 ```
 
 ---
@@ -606,7 +657,7 @@ export type P2PDataMessage =
    - **單一真理來源燈號標記与可展開支援清單**：全面以 `platforms.ts` 中央註冊表判定支援狀態，當目前分頁為 18 大正式支援平台（或彩蛋解鎖之通用模式平台）之有效播放頁時顯示高亮綠燈與 `[支援]` 徽章；其餘頁面一律顯示紅燈與 `[不支援]` 徽章。點擊分頁狀態橫幅可展開套件內建之「主要支援網站清單」面板（動態列出 18 大正式支援平台並高亮當前所在平台）。
    - **版本號游標懸停提示 (Version Badge Hover Hint)**：當游標移至面板頂部版本號徽章時，即時於介面文字與懸停提示 (`versionHoverHint`) 顯示「連點 3 下可切換實驗性通用網站支援模式」之操作指引。
    - **官方商店導流**：點擊面板底部引擎支援標籤（`Syncine • YouTube / Netflix / Bilibili 與更多`），導向官方純淨 Chrome 線上應用程式商店頁面（不含任何個人帳號或語系尾綴參數）。
-   - **左下角空間極簡化問題回報按鈕**：面板左下角配置低侵入性「`問題回報`」按鈕，一鍵發起 GitHub Issue 並自動整合本機脫敏診斷報告。
+   - **左下角空間極簡化問題回報按鈕**：面板左下角配置低侵入性「`問題回報`」按鈕，並依第 5.6.4 節規格提供分類分流（`PLATFORM_COMPAT` / `SYNC_BEHAVIOR` / `P2P_CONNECTION`）與多情境快捷進入點，統一導向 GitHub Issue 並自動整合本機脫敏診斷報告。
 
 7. **bfcache 頁面快取生命週期適配與沙盒 iframe 注入防護 (bfcache & Sandbox iframe Isolation)**：
    - **全域停用 `all_frames` 與 `match_about_blank`（具跨網域播放器單一特例）**：主 Content Script 一律設定 `all_frames: false` 僅注入頂層視窗，避免注入廣告或沙盒 iframe 觸發 `Unsafe attempt to load URL`；僅針對跨網域嵌入式播放器 `https://static.crunchyroll.com/*` 設定顯式特例 `all_frames: true`（由 `isAllowedPlayerFrame()` 嚴格限定來源）。
