@@ -1,0 +1,32 @@
+name: "🌐 P2P 與網路連線異常 (P2P & Network Connection)"
+description: "回報 PeerJS 信令失敗 (ERR_P2P_SIGNAL_FAILED)、ICE 打洞逾時 (ERR_P2P_TIMEOUT)、連線中斷或中繼伺服器無法連線"
+title: "[P2P Connection] ERR_P2P_TIMEOUT 連線異常回報"
+labels: ["bug", "p2p"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 📌 問題分類與現象描述
+        > 💡 若您是由擴充套件點擊「前往 GitHub 開單」跳轉，完整脫敏診斷報告已自動複製至剪貼簿，可於下方診斷欄位按 `Ctrl+V` 貼上。
+  - type: input
+    id: error_code
+    attributes:
+      label: "觸發錯誤代碼 (Error Code)"
+      description: "例如：ERR_P2P_TIMEOUT、ERR_P2P_SIGNAL_FAILED、ERR_P2P_CONNECTION_LOST、ERR_SERVER_UNREACHABLE"
+      placeholder: "ERR_P2P_TIMEOUT"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: "網路環境與現象簡述"
+      description: "請簡述網路環境（如家用寬頻、校園／公司網路、行動熱點）與連線失敗現象（請勿填寫真實 IP 位址）"
+      placeholder: "例如：使用行動網路熱點嘗試 P2P 加入房間時逾時..."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic_report
+    attributes:
+      label: "🧩 執行環境、ICE 候選者摘要與 P2P 分階段脫敏日誌 (Sanitized Telemetry)"
+      description: "請貼上由 Syncine 擴充套件自動產出之脫敏診斷報告（所有 IP 與房號均已本機遮蔽）"
+      placeholder: "請按 Ctrl+V 貼上 Syncine 綜合診斷報告..."

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Sparkles, Video } from 'lucide-react';
-import { RoomStateInfo } from '../../types/protocol';
+import { ChevronDown, ChevronUp, MessageSquarePlus, Sparkles, Video } from 'lucide-react';
+import { ReportCategory, RoomStateInfo } from '../../types/protocol';
 import { PLATFORM_REGISTRY } from '../../platforms';
 
 interface TabStatusBannerProps {
@@ -22,7 +22,10 @@ interface TabStatusBannerProps {
     supportedListTitle: string;
     supportedListUniversalNote: string;
     supportedListUniversalActive: string;
+    reportSiteCompatBtn: string;
+    reportConnectionQuickBtn: string;
   };
+  onOpenIssueReporter?: (category: ReportCategory) => void;
 }
 
 export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
@@ -34,7 +37,8 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
   tabStatusLabel,
   tabStatusTooltip,
   bannersText,
-  tabBadgeText
+  tabBadgeText,
+  onOpenIssueReporter
 }) => {
   const [showSupportedList, setShowSupportedList] = useState(false);
   const officialPlatforms = PLATFORM_REGISTRY.filter((p) => p.enabled);
@@ -50,20 +54,33 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
 
       {roomState && roomState.connectionStatus && roomState.connectionStatus !== 'CONNECTED' && (
         <div
-          className={`mb-3 p-2.5 rounded-lg text-xs flex items-center gap-2 border shadow-sm ${
+          data-testid="connection-status-banner"
+          className={`mb-3 p-2.5 rounded-lg text-xs flex items-center justify-between gap-2 border shadow-sm ${
             roomState.connectionStatus === 'RECONNECTING'
               ? 'bg-amber-950/40 text-amber-300 border-amber-600/50'
               : 'bg-rose-950/40 text-rose-300 border-rose-600/50'
           }`}
         >
-          <span
-            className={`w-2 h-2 rounded-full flex-shrink-0 ${
-              roomState.connectionStatus === 'RECONNECTING' ? 'bg-amber-400 animate-ping' : 'bg-rose-400'
-            }`}
-          />
-          <span className="leading-snug">
-            {roomState.connectionStatus === 'RECONNECTING' ? bannersText.reconnecting : bannersText.disconnected}
-          </span>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span
+              className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                roomState.connectionStatus === 'RECONNECTING' ? 'bg-amber-400 animate-ping' : 'bg-rose-400'
+              }`}
+            />
+            <span className="leading-snug truncate">
+              {roomState.connectionStatus === 'RECONNECTING' ? bannersText.reconnecting : bannersText.disconnected}
+            </span>
+          </div>
+          {onOpenIssueReporter && (
+            <button
+              type="button"
+              data-testid="report-connection-banner-btn"
+              onClick={() => onOpenIssueReporter('P2P_CONNECTION')}
+              className="px-2 py-0.5 rounded bg-slate-900/80 hover:bg-slate-800 text-[10px] font-semibold text-amber-200 border border-amber-500/40 flex-shrink-0 cursor-pointer transition"
+            >
+              {tabBadgeText.reportConnectionQuickBtn}
+            </button>
+          )}
         </div>
       )}
 
@@ -147,6 +164,19 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
             >
               {candidatesUnlocked ? tabBadgeText.supportedListUniversalActive : tabBadgeText.supportedListUniversalNote}
             </div>
+            {onOpenIssueReporter && (
+              <div className="pt-1 border-t border-slate-800/80 flex justify-end">
+                <button
+                  type="button"
+                  data-testid="report-site-compat-btn"
+                  onClick={() => onOpenIssueReporter('PLATFORM_COMPAT')}
+                  className="text-[10px] text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1 cursor-pointer hover:underline"
+                >
+                  <MessageSquarePlus className="w-3 h-3" />
+                  <span>{tabBadgeText.reportSiteCompatBtn}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

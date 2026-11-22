@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MessageSquarePlus, Tv } from 'lucide-react';
-import { RoomStateInfo, ConnectionMode, DetectedShareCodeType, getCanonicalVideoUrl } from '../types/protocol';
+import {
+  RoomStateInfo,
+  ConnectionMode,
+  DetectedShareCodeType,
+  DiagnosticReportRequestPayload,
+  ReportCategory,
+  UnifiedDiagnosticReport,
+  getCanonicalVideoUrl
+} from '../types/protocol';
 import {
   isPlatformActive,
   isPlatformDomainPermitted,
@@ -18,6 +26,7 @@ import { DiagnosticActions } from './components/DiagnosticActions';
 import { ContentionAlertBanner } from './components/ContentionAlertBanner';
 import { ConnectionModeCard } from './components/ConnectionModeCard';
 import { ActiveRoomPanel } from './components/ActiveRoomPanel';
+import { IssueReportModal } from './components/IssueReportModal';
 
 export default function Popup() {
   const { t, translateReturnCode, language } = useTranslation();
@@ -40,6 +49,13 @@ export default function Popup() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastErrorCode, setLastErrorCode] = useState<string | null>(null);
   const [diagnosticToast, setDiagnosticToast] = useState<boolean>(false);
+  const [diagnosticTruncated, setDiagnosticTruncated] = useState<boolean>(false);
+  const [isReportModalOpen, setIsReportModalOpen] = useState<boolean>(false);
+  const [reportModalCategory, setReportModalCategory] = useState<ReportCategory>('PLATFORM_COMPAT');
+  const [modalToast, setModalToast] = useState<{ visible: boolean; truncated: boolean }>({
+    visible: false,
+    truncated: false
+  });
   const [activeTabUrl, setActiveTabUrl] = useState<string>('');
   const [serverHealth, setServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
   const [candidatesUnlocked, setCandidatesUnlocked] = useState<boolean>(false);
@@ -410,33 +426,71 @@ export default function Popup() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const getPureActiveHostname = (): string => {
+    if (!activeTabUrl) return 'unknown';
+    try {
+      const parsed = new URL(activeTabUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'unknown';
+      return parsed.hostname.toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, 64) || 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  };
+
+  const inferCategoryByCode = (code?: string, explicitCat?: ReportCategory): ReportCategory => {
+    if (explicitCat) return explicitCat;
+    const upper = (code || '').toUpperCase();
+    if (upper === 'ERR_PLAYBACK_CONTENTION') return 'PLATFORM_COMPAT';
+    if (upper.startsWith('ERR_P2P') || upper.startsWith('ERR_SERVER') || upper === 'ERR_NETWORK_DISCONNECTED') {
+      return 'P2P_CONNECTION';
+    }
+    return 'SYNC_BEHAVIOR';
+  };
+
   const fetchDiagnosticReport = (
-    callback: (data: { markdownReport: string; githubIssueUrl: string }) => void,
-    overrideErrorCode?: string
+    callback: (data: UnifiedDiagnosticReport) => void,
+    options?: DiagnosticReportRequestPayload | string
   ) => {
+    const reqObj: DiagnosticReportRequestPayload =
+      typeof options === 'string' ? { errorCode: options } : options || {};
     const effectiveCode =
-      overrideErrorCode ||
+      reqObj.errorCode ||
       lastErrorCode ||
       (roomState?.playbackConflict?.detected ? 'ERR_PLAYBACK_CONTENTION' : undefined);
+    const pureHost = reqObj.hostname || getPureActiveHostname();
+    const detectedPlatformId = reqObj.platformId || currentPlatform?.id || (isTargetSite ? 'universal' : 'unknown');
+    const inferredCat = inferCategoryByCode(effectiveCode, reqObj.category);
 
     safeSendMessage(
       {
         type: 'GET_DIAGNOSTIC_REPORT',
-        payload: { errorCode: effectiveCode }
+        payload: {
+          category: reqObj.category,
+          errorCode: effectiveCode,
+          hostname: pureHost,
+          platformId: detectedPlatformId,
+          isSupportedSite: typeof reqObj.isSupportedSite === 'boolean' ? reqObj.isSupportedSite : isTargetSite,
+          userSummary: reqObj.userSummary
+        }
       },
       (res) => {
         if (res?.success && res.data) {
           callback(res.data);
         } else {
           const fallbackCode = effectiveCode || 'ERR_UNKNOWN';
-          const fallbackDetail = errorMessage || translateReturnCode(fallbackCode);
+          const fallbackDetail = reqObj.userSummary || errorMessage || translateReturnCode(fallbackCode);
           const conflictLine = roomState?.playbackConflict?.detected
             ? `- **Playback Contention**: ${roomState.playbackConflict.hostname} (${roomState.playbackConflict.reversalCount} reversals)`
             : null;
           const fallbackReport = [
+            '### 📌 問題分類與現象描述',
+            `- **回報分類**: \`${inferredCat}\``,
+            `- **使用者簡述**: ${fallbackDetail}`,
+            '',
             t.roomUi.diagnosticFallbackTitle,
             `- **${t.roomUi.diagnosticVersionLabel}**: Syncine ${getVersion()} (Chrome MV3)`,
             `- **${t.roomUi.diagnosticModeLabel}**: ${connectionMode}`,
+            `- **目標網域 (僅 Hostname)**: ${pureHost} (${detectedPlatformId})`,
             `- **${t.roomUi.diagnosticErrorCodeLabel}**: ${fallbackCode}`,
             ...(conflictLine ? [conflictLine] : []),
             `- **${t.roomUi.diagnosticTimestampLabel}**: ${new Date().toISOString()}`,
@@ -444,14 +498,30 @@ export default function Popup() {
             `> 💡 ${t.roomUi.diagnosticDetailPrefix}: ${fallbackDetail}`
           ].join('\n');
           const repoBase = 'https://github.com/s9000008/Syncine/issues/new';
+          const title =
+            inferredCat === 'PLATFORM_COMPAT'
+              ? `[Platform Compat] ${pureHost !== 'unknown' ? pureHost : 'video-site'} - ${fallbackCode}`
+              : inferredCat === 'P2P_CONNECTION'
+              ? `[P2P Connection] ${fallbackCode} 連線異常回報`
+              : `[Sync Behavior] [${connectionMode}] ${fallbackCode}`;
+          const labels =
+            inferredCat === 'PLATFORM_COMPAT'
+              ? 'bug,compatibility'
+              : inferredCat === 'P2P_CONNECTION'
+              ? 'bug,p2p'
+              : 'bug,sync';
           const query = new URLSearchParams({
-            title: `[Connection Issue] ${fallbackCode}`,
-            labels: fallbackCode === 'ERR_PLAYBACK_CONTENTION' ? 'bug,compatibility' : 'bug,p2p',
+            title,
+            labels,
             body: fallbackReport
           });
           callback({
+            category: inferredCat,
             markdownReport: fallbackReport,
-            githubIssueUrl: `${repoBase}?${query.toString()}`
+            githubIssueUrl: `${repoBase}?${query.toString()}`,
+            errorCode: fallbackCode,
+            contentionDetected: Boolean(roomState?.playbackConflict?.detected),
+            truncated: false
           });
         }
       }
@@ -459,15 +529,22 @@ export default function Popup() {
   };
 
   const handleCopyContentionReport = () => {
-    fetchDiagnosticReport((data) => {
-      navigator.clipboard?.writeText(data.markdownReport).catch(() => {});
-    }, 'ERR_PLAYBACK_CONTENTION');
+    fetchDiagnosticReport(
+      (data) => {
+        navigator.clipboard?.writeText(data.markdownReport).catch(() => {});
+      },
+      { category: 'PLATFORM_COMPAT', errorCode: 'ERR_PLAYBACK_CONTENTION' }
+    );
   };
 
   const handleReportContentionGithub = () => {
-    fetchDiagnosticReport((data) => {
-      chrome.tabs?.create?.({ url: data.githubIssueUrl });
-    }, 'ERR_PLAYBACK_CONTENTION');
+    fetchDiagnosticReport(
+      (data) => {
+        navigator.clipboard?.writeText(data.markdownReport).catch(() => {});
+        chrome.tabs?.create?.({ url: data.githubIssueUrl });
+      },
+      { category: 'PLATFORM_COMPAT', errorCode: 'ERR_PLAYBACK_CONTENTION' }
+    );
   };
 
   const handleDismissContention = () => {
@@ -481,21 +558,85 @@ export default function Popup() {
   };
 
   const handleReportToGitHub = () => {
-    fetchDiagnosticReport(({ markdownReport, githubIssueUrl }) => {
-      navigator.clipboard.writeText(markdownReport).catch(() => {});
-      chrome.tabs?.create?.({ url: githubIssueUrl });
-      setDiagnosticToast(true);
-      setTimeout(() => setDiagnosticToast(false), 3000);
-    });
+    const autoCat = inferCategoryByCode(lastErrorCode || undefined);
+    fetchDiagnosticReport(
+      ({ markdownReport, githubIssueUrl, truncated }) => {
+        navigator.clipboard?.writeText(markdownReport).catch(() => {});
+        chrome.tabs?.create?.({ url: githubIssueUrl });
+        setDiagnosticTruncated(Boolean(truncated));
+        setDiagnosticToast(true);
+        setTimeout(() => setDiagnosticToast(false), 3500);
+      },
+      { category: autoCat, errorCode: lastErrorCode || undefined }
+    );
   };
 
   const handleCopyDiagnosticReport = () => {
-    fetchDiagnosticReport(({ markdownReport }) => {
-      navigator.clipboard.writeText(markdownReport).then(() => {
-        setDiagnosticToast(true);
-        setTimeout(() => setDiagnosticToast(false), 2500);
-      });
-    });
+    const autoCat = inferCategoryByCode(lastErrorCode || undefined);
+    fetchDiagnosticReport(
+      ({ markdownReport }) => {
+        navigator.clipboard?.writeText(markdownReport).then(() => {
+          setDiagnosticTruncated(false);
+          setDiagnosticToast(true);
+          setTimeout(() => setDiagnosticToast(false), 2500);
+        });
+      },
+      { category: autoCat, errorCode: lastErrorCode || undefined }
+    );
+  };
+
+  const handleOpenIssueReporter = (preferredCategory?: ReportCategory) => {
+    if (preferredCategory) {
+      setReportModalCategory(preferredCategory);
+    } else if (roomState?.playbackConflict?.detected) {
+      setReportModalCategory('PLATFORM_COMPAT');
+    } else if (roomState?.connectionStatus === 'RECONNECTING' || roomState?.connectionStatus === 'DISCONNECTED') {
+      setReportModalCategory('P2P_CONNECTION');
+    } else if (roomState) {
+      setReportModalCategory('SYNC_BEHAVIOR');
+    } else {
+      setReportModalCategory('PLATFORM_COMPAT');
+    }
+    setIsReportModalOpen(true);
+  };
+
+  const handleSubmitModalToGitHub = (params: { category: ReportCategory; userSummary: string }) => {
+    fetchDiagnosticReport(
+      ({ markdownReport, githubIssueUrl, truncated }) => {
+        navigator.clipboard?.writeText(markdownReport).catch(() => {});
+        chrome.tabs?.create?.({ url: githubIssueUrl });
+        setModalToast({ visible: true, truncated: Boolean(truncated) });
+        setTimeout(() => {
+          setModalToast({ visible: false, truncated: false });
+        }, 3500);
+      },
+      {
+        category: params.category,
+        userSummary: params.userSummary,
+        hostname: getPureActiveHostname(),
+        platformId: currentPlatform?.id || (isTargetSite ? 'universal' : 'unknown'),
+        isSupportedSite: isTargetSite
+      }
+    );
+  };
+
+  const handleCopyModalReportOnly = (params: { category: ReportCategory; userSummary: string }) => {
+    fetchDiagnosticReport(
+      ({ markdownReport }) => {
+        navigator.clipboard?.writeText(markdownReport).catch(() => {});
+        setModalToast({ visible: true, truncated: false });
+        setTimeout(() => {
+          setModalToast({ visible: false, truncated: false });
+        }, 2500);
+      },
+      {
+        category: params.category,
+        userSummary: params.userSummary,
+        hostname: getPureActiveHostname(),
+        platformId: currentPlatform?.id || (isTargetSite ? 'universal' : 'unknown'),
+        isSupportedSite: isTargetSite
+      }
+    );
   };
 
   const currentFooterMode = roomState ? roomState.mode : connectionMode;
@@ -603,14 +744,31 @@ export default function Popup() {
             supportedListBtn: t.tabStatus.supportedListBtn,
             supportedListTitle: t.tabStatus.supportedListTitle,
             supportedListUniversalNote: t.tabStatus.supportedListUniversalNote,
-            supportedListUniversalActive: t.tabStatus.supportedListUniversalActive
+            supportedListUniversalActive: t.tabStatus.supportedListUniversalActive,
+            reportSiteCompatBtn: t.tabStatus.reportSiteCompatBtn,
+            reportConnectionQuickBtn: t.tabStatus.reportConnectionQuickBtn
           }}
+          onOpenIssueReporter={handleOpenIssueReporter}
+        />
+
+        <IssueReportModal
+          isOpen={isReportModalOpen}
+          initialCategory={reportModalCategory}
+          hostname={getPureActiveHostname()}
+          platformId={currentPlatform?.id || (isTargetSite ? 'universal' : 'unknown')}
+          isSupportedSite={isTargetSite}
+          onClose={() => setIsReportModalOpen(false)}
+          onSubmitToGitHub={handleSubmitModalToGitHub}
+          onCopyReportOnly={handleCopyModalReportOnly}
+          toastState={modalToast}
+          t={t}
         />
 
         <DiagnosticActions
           errorMessage={errorMessage}
           lastErrorCode={lastErrorCode}
           diagnosticToast={diagnosticToast}
+          diagnosticTruncated={diagnosticTruncated}
           onDismiss={() => {
             setErrorMessage(null);
             setLastErrorCode(null);
@@ -620,7 +778,8 @@ export default function Popup() {
           labels={{
             reportIssueGithub: t.roomUi.reportIssueGithub,
             copyDiagnosticReport: t.roomUi.copyDiagnosticReport,
-            reportCopiedToast: t.roomUi.reportCopiedToast
+            reportCopiedToast: t.roomUi.reportCopiedToast,
+            reportTruncatedToast: t.roomUi.reportTruncatedToast
           }}
         />
 
@@ -669,6 +828,7 @@ export default function Popup() {
               onTogglePermission={handleTogglePermission}
               onSyncCurrentTab={handleSyncCurrentTab}
               onLeaveRoom={handleLeaveRoom}
+              onReportSyncAnomaly={() => handleOpenIssueReporter('SYNC_BEHAVIOR')}
               t={t}
             />
           </div>
@@ -678,7 +838,8 @@ export default function Popup() {
       <div className="mt-4 pt-2.5 border-t border-slate-800/80 text-center text-[10px] text-slate-500 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
-            onClick={handleReportToGitHub}
+            data-testid="footer-feedback-btn"
+            onClick={() => handleOpenIssueReporter()}
             className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-emerald-300 transition px-2 py-0.5 rounded bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700/60 cursor-pointer flex-shrink-0 shadow-sm"
             title={t.roomUi.footerFeedbackTooltip}
           >

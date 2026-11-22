@@ -57,6 +57,8 @@ export const jaJP: TranslationSchema = {
     supportedListTitle: '📌 主な対応サイト一覧 (公式18サイト)',
     supportedListUniversalNote: '💡 上部のバージョン番号を3回クリックすると実験的汎用 <video> モードが有効になります',
     supportedListUniversalActive: '🔓 実験的汎用 HTML5 <video>・候補サイトモード有効中',
+    reportSiteCompatBtn: 'このサイトの対応・互換性問題を報告',
+    reportConnectionQuickBtn: '接続を報告',
   },
   connectionModes: {
     modeLabel: '接続モード',
@@ -152,6 +154,32 @@ export const jaJP: TranslationSchema = {
     conflictCopyReportBtn: '競合レポートをコピー',
     conflictReportGithubBtn: 'GitHub へ報告',
     conflictDismissBtn: '非表示にする',
+    syncAnomalyQuickBtn: '同期ズレ？',
+    reportTruncatedToast: 'URL文字数制限のため要約されました。完全なレポートはクリップボードにコピー済みです（GitHubでCtrl+Vで貼付可）！',
+    issueReporter: {
+      modalTitle: 'カテゴリ別不具合報告・診断',
+      modalSubtitle: '最小権限の匿名化テレメトリを自動添付（完全なURLやCookie・トークンは一切収集しません）',
+      targetDomainLabel: '対象ドメイン (Hostname のみ):',
+      summaryLabel: '現象の概要 (任意・最大200文字):',
+      summaryPlaceholder: '例：次のエピソードへ自動遷移しない、一時停止が同期されない...',
+      submitGithubBtn: 'GitHub Issue を作成 (完全版をコピー)',
+      copyOnlyBtn: 'レポートのみコピー',
+      cancelBtn: 'キャンセル',
+      categories: {
+        PLATFORM_COMPAT: {
+          title: '🎬 サイト対応・プレーヤー互換性',
+          desc: '動画が検出されない、連続再生・エピソード遷移の不具合、再生制御の競合、新規サイト対応リクエスト',
+        },
+        SYNC_BEHAVIOR: {
+          title: '⚡ 動画同期・ルーム動作の不具合',
+          desc: '再生 / 一時停止 / シークの同期ズレ、ハートビート補正不全、ページ遷移やホスト権限委譲の異常',
+        },
+        P2P_CONNECTION: {
+          title: '🌐 P2P・ネットワーク接続エラー',
+          desc: 'PeerJS シグナリング失敗、ICE タイムアウト、切断・再接続の頻発、リレー／自前サーバーへの接続失敗',
+        },
+      },
+    },
   },
   languageSelector: {
     label: '言語 / Language',

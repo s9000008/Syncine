@@ -259,6 +259,27 @@ export interface P2PDiagnosticData {
   githubIssueUrl: string;
 }
 
+// 9. 分類化問題回報與診斷匯出契約 (v2.11.0 規格)
+export type ReportCategory = 'PLATFORM_COMPAT' | 'SYNC_BEHAVIOR' | 'P2P_CONNECTION';
+
+export interface DiagnosticReportRequestPayload {
+  category?: ReportCategory; // 未指定時由 Background 依 errorCode 自動推斷
+  errorCode?: string;
+  hostname?: string;         // 僅限純網域 (不含 path/query/hash)
+  platformId?: string;
+  isSupportedSite?: boolean;
+  userSummary?: string;      // 選填一句話現象簡述 (經 sanitizeLog 處理，上限 200 字元)
+}
+
+export interface UnifiedDiagnosticReport {
+  category: ReportCategory;
+  markdownReport: string;    // 完整脫敏 Markdown (供寫入剪貼簿)
+  githubIssueUrl: string;    // 含長度安全截斷保護之 GitHub pre-filled URL
+  errorCode: string;
+  contentionDetected: boolean;
+  truncated?: boolean;       // 當 URL body 超過 3500 字元自動精簡時標記為 true
+}
+
 // ====================================================
 // 執行期嚴格 Payload 驗證 (Schema & Role Hardening)
 // ====================================================

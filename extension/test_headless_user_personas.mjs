@@ -127,8 +127,28 @@ async function runHeadlessUserPersonaTests() {
       '[Popup UX E2E] 點擊「支援清單」按鈕成功展開 18 大主要支援網站清單面板'
     );
 
+    // 驗證點擊支援清單底部「回報此網站支援／適配問題」自動開啟分類回報彈窗並預選 PLATFORM_COMPAT
+    await popupPageA.click('[data-testid="report-site-compat-btn"]');
+    await new Promise((r) => setTimeout(r, 150));
+    const reportModalVisible = await popupPageA.evaluate(() => {
+      const modal = document.querySelector('[data-testid="issue-report-modal"]');
+      const catCompat = document.querySelector('[data-testid="issue-cat-PLATFORM_COMPAT"]');
+      const input = document.querySelector('[data-testid="issue-summary-input"]');
+      return {
+        open: Boolean(modal),
+        compatHighlighted: Boolean(catCompat && catCompat.className.includes('border-emerald-500')),
+        hasSummaryInput: Boolean(input)
+      };
+    });
+    assert(
+      reportModalVisible.open && reportModalVisible.compatHighlighted && reportModalVisible.hasSummaryInput,
+      '[Granular Issue Report E2E] 點擊「回報此網站支援／適配問題」成功開啟分類回報選擇器並預選 PLATFORM_COMPAT'
+    );
+    await popupPageA.click('[data-testid="issue-report-close-btn"]');
+    await new Promise((r) => setTimeout(r, 100));
+
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.10.1'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.0'));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -233,7 +253,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.10.1'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.0'));
       if (verSpan) {
         verSpan.click();
         verSpan.click();

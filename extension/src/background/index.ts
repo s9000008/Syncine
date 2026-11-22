@@ -776,41 +776,65 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       case 'GET_P2P_DIAGNOSTIC': {
         hydrateBackgroundSession().then(() => {
           const currentRoomState = getRoomState();
+          const requestedCategory =
+            payload?.category === 'PLATFORM_COMPAT' ||
+            payload?.category === 'SYNC_BEHAVIOR' ||
+            payload?.category === 'P2P_CONNECTION'
+              ? payload.category
+              : undefined;
           const requestedCode = typeof payload?.errorCode === 'string' ? payload.errorCode : undefined;
+          const requestedHostname = typeof payload?.hostname === 'string' ? payload.hostname : undefined;
+          const requestedPlatformId = typeof payload?.platformId === 'string' ? payload.platformId : undefined;
+          const requestedIsSupported =
+            typeof payload?.isSupportedSite === 'boolean' ? payload.isSupportedSite : undefined;
+          const requestedSummary = typeof payload?.userSummary === 'string' ? payload.userSummary : undefined;
+
           const needsP2POffscreen =
-            currentRoomState?.mode === 'P2P' || (typeof requestedCode === 'string' && requestedCode.startsWith('ERR_P2P'));
+            requestedCategory === 'P2P_CONNECTION' ||
+            currentRoomState?.mode === 'P2P' ||
+            (typeof requestedCode === 'string' && requestedCode.startsWith('ERR_P2P'));
 
           if (!needsP2POffscreen) {
             const report = buildUnifiedDiagnosticReport({
               roomState: currentRoomState,
-              errorCode: requestedCode
+              category: requestedCategory,
+              errorCode: requestedCode,
+              hostname: requestedHostname,
+              platformId: requestedPlatformId,
+              isSupportedSite: requestedIsSupported,
+              userSummary: requestedSummary
             });
             sendResponse({ success: true, data: report });
             return;
           }
 
-          ensureOffscreenDocument()
-            .then(() => {
-              chrome.runtime.sendMessage(
-                {
-                  type: 'OFFSCREEN_GET_DIAGNOSTIC',
-                  payload: { errorCode: requestedCode }
-                } as ExtensionMessage,
-                (res) => {
-                  const p2pMd = !chrome.runtime.lastError && res?.success ? res?.data?.markdownReport : undefined;
-                  const report = buildUnifiedDiagnosticReport({
-                    roomState: currentRoomState,
-                    errorCode: requestedCode,
-                    p2pMarkdown: p2pMd
-                  });
-                  sendResponse({ success: true, data: report });
-                }
-              );
+          sendOffscreenMessage({
+            type: 'OFFSCREEN_GET_DIAGNOSTIC',
+            payload: { errorCode: requestedCode }
+          } as ExtensionMessage)
+            .then((res) => {
+              const p2pMd = res?.success ? res?.data?.markdownReport : undefined;
+              const report = buildUnifiedDiagnosticReport({
+                roomState: currentRoomState,
+                category: requestedCategory,
+                errorCode: requestedCode,
+                hostname: requestedHostname,
+                platformId: requestedPlatformId,
+                isSupportedSite: requestedIsSupported,
+                userSummary: requestedSummary,
+                p2pMarkdown: p2pMd
+              });
+              sendResponse({ success: true, data: report });
             })
             .catch(() => {
               const report = buildUnifiedDiagnosticReport({
                 roomState: currentRoomState,
-                errorCode: requestedCode
+                category: requestedCategory,
+                errorCode: requestedCode,
+                hostname: requestedHostname,
+                platformId: requestedPlatformId,
+                isSupportedSite: requestedIsSupported,
+                userSummary: requestedSummary
               });
               sendResponse({ success: true, data: report });
             });

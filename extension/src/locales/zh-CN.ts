@@ -57,6 +57,8 @@ export const zhCN: TranslationSchema = {
     supportedListTitle: '📌 主要支持网站列表 (18 大正式平台)',
     supportedListUniversalNote: '💡 连点上方版本号 3 下可启用实验性通用 HTML5 <video> 支持模式',
     supportedListUniversalActive: '🔓 已启用实验性通用 HTML5 <video> 与候选网站支持模式',
+    reportSiteCompatBtn: '回报此网站支持／适配问题',
+    reportConnectionQuickBtn: '回报连接',
   },
   connectionModes: {
     modeLabel: '连接方式',
@@ -152,6 +154,32 @@ export const zhCN: TranslationSchema = {
     conflictCopyReportBtn: '复制冲突诊断',
     conflictReportGithubBtn: '反馈冲突至 GitHub',
     conflictDismissBtn: '忽略提醒',
+    syncAnomalyQuickBtn: '同步异常？',
+    reportTruncatedToast: '报告较长，URL 已自动精简；完整脱敏报告已复制至剪贴板，可在 GitHub 按 Ctrl+V 粘贴！',
+    issueReporter: {
+      modalTitle: '问题分类反馈与诊断',
+      modalSubtitle: '自动整合本机零权限脱敏遥测，绝不收集完整网址、Cookie 与私密参数',
+      targetDomainLabel: '目标域名 (仅 Hostname):',
+      summaryLabel: '现象简述 (选填，上限 200 字):',
+      summaryPlaceholder: '例如：点击下一集未自动跳转、暂停后对方仍在播放...',
+      submitGithubBtn: '前往 GitHub 提单 (并复制完整报告)',
+      copyOnlyBtn: '仅复制报告',
+      cancelBtn: '取消',
+      categories: {
+        PLATFORM_COMPAT: {
+          title: '🎬 平台支持与适配异常',
+          desc: '支持网站无法检测视频、选集／上下集连播失效、播放控制权冲突或申请支持新平台',
+        },
+        SYNC_BEHAVIOR: {
+          title: '⚡ 影音同步与房间异常',
+          desc: '播放 / 暂停 / 进度条未同步、心跳未拉齐、换集跳转失败或房主权限转移异常',
+        },
+        P2P_CONNECTION: {
+          title: '🌐 P2P 与网络连接异常',
+          desc: 'PeerJS 信令失败、ICE 打洞超时、连接频繁中断或中继／自建服务器无法连接',
+        },
+      },
+    },
   },
   languageSelector: {
     label: '语言 / Language',

@@ -1380,6 +1380,13 @@ assert(
   isUrlAllowed('http://www.youtube.com/watch?v=dQw4w9WgXcQ') === false,
   '擴充端平台註冊表嚴格拒絕明文 http:// 協定'
 );
+assert(
+  popupSrc.includes('IssueReportModal') &&
+    popupSrc.includes('handleOpenIssueReporter') &&
+    bgSrc.includes('requestedCategory') &&
+    bgSrc.includes('requestedSummary'),
+  'Popup 與 Background 完整串接 v2.11.0 分類化問題回報契約 (DiagnosticReportRequestPayload)'
+);
 
 // ----------------------------------------------------
 // 總結報告

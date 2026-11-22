@@ -397,6 +397,33 @@ assert(
 );
 
 // ----------------------------------------------------
+// 測試套件 12: Popup UI 五大回報進入點與 GitHub Issue Templates 完整性驗證 (v2.11.0)
+// ----------------------------------------------------
+console.log('\n--- 測試套件 12: Popup UI 五大回報進入點與 GitHub Issue Templates 驗證 ---');
+assert(popupSource.includes('data-testid="footer-feedback-btn"'), '[入口 1] Popup 底部常駐「問題回報」按鈕綁定開啟分類選擇器');
+assert(popupSource.includes('data-testid="report-site-compat-btn"'), '[入口 2] TabStatusBanner 支援平台清單底部提供「回報此網站支援／適配問題」快捷入口');
+assert(popupSource.includes('data-testid="report-connection-banner-btn"'), '[入口 3] TabStatusBanner 重連／斷線橫幅右側提供「回報連線」快捷鈕');
+assert(popupSource.includes('data-testid="report-sync-anomaly-btn"'), '[入口 4] ActiveRoomPanel 房間狀態列提供「同步異常？」快捷連結');
+assert(
+  popupSource.includes('data-testid="diagnostic-report-github-btn"') &&
+    popupSource.includes('data-testid="contention-alert-banner"'),
+  '[入口 5] DiagnosticActions 與 ContentionAlertBanner 支援依錯誤碼自動分流直達 GitHub'
+);
+assert(
+  popupSource.includes('data-testid="issue-report-modal"') &&
+    popupSource.includes('data-testid="issue-summary-input"'),
+  'IssueReportModal 實作三大分類單選與 200 字元上限現象簡述欄位'
+);
+
+const issueTemplateDir = path.join(__dirname, '../.github/ISSUE_TEMPLATE');
+for (const tplFile of ['platform-compat.yml', 'sync-behavior.yml', 'p2p-connection.yml', 'config.yml']) {
+  assert(
+    fs.existsSync(path.join(issueTemplateDir, tplFile)),
+    `.github/ISSUE_TEMPLATE/${tplFile} 範本已建立`
+  );
+}
+
+// ----------------------------------------------------
 // 總結報告
 // ----------------------------------------------------
 console.log('\n====================================================');

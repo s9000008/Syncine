@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "📖 官方規格與支援平台說明文件 (README & Specification)"
+    url: "https://github.com/s9000008/Syncine#readme"
+    about: "查閱 18 大正式支援串流平台清單、雙重連線模式說明與常見問題排解"

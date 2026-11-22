@@ -197,6 +197,11 @@ for (const file of localeFiles) {
   assert(content.includes('versionHoverHint:'), `${file} 包含 versionHoverHint 版本號懸停提示`);
   assert(content.includes('supportedListBtn:'), `${file} 包含 supportedListBtn 支援清單按鈕翻譯`);
   assert(content.includes('supportedListTitle:'), `${file} 包含 supportedListTitle 支援清單標題翻譯`);
+  assert(content.includes('reportSiteCompatBtn:'), `${file} 包含 reportSiteCompatBtn 網站適配回報翻譯`);
+  assert(content.includes('reportConnectionQuickBtn:'), `${file} 包含 reportConnectionQuickBtn 連線快捷回報翻譯`);
+  assert(content.includes('syncAnomalyQuickBtn:'), `${file} 包含 syncAnomalyQuickBtn 同步異常快捷回報翻譯`);
+  assert(content.includes('reportTruncatedToast:'), `${file} 包含 reportTruncatedToast 截斷提示翻譯`);
+  assert(content.includes('issueReporter:'), `${file} 包含 issueReporter 分類回報彈窗完整字典`);
   assert(content.includes('diagnosticFallbackTitle:'), `${file} 包含 diagnosticFallbackTitle 診斷標題翻譯`);
 
   // 驗證標準 ReturnCode 在各語系中皆有翻譯

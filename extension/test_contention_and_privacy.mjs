@@ -53,7 +53,10 @@ async function runTests() {
       recordDiagnosticEvent,
       recordContentionDiagnostic,
       buildUnifiedDiagnosticReport,
-      clearDiagnosticEventsForTest
+      clearDiagnosticEventsForTest,
+      extractPureHostname,
+      inferReportCategory,
+      MAX_GITHUB_URL_BODY_CHARS
     } = diagMod;
 
     // --------------------------------------------------
@@ -283,6 +286,94 @@ async function runTests() {
         ytBridgeSrc.includes('syncineBridgeCmd') &&
         nfBridgeSrc.includes('syncineBridgeCmd'),
       'richAdapters 與 YouTube/Netflix Bridge 實作 DOM dataset.syncineBridgeCmd 跨世界同步通道，解決 Chromium Isolated World CustomEvent.detail 為 null 之問題'
+    );
+
+    // --------------------------------------------------
+    // 7. 分類化問題回報 (ReportCategory)、純 Hostname 脫敏與 3500 字元安全截斷測試 (v2.11.0 規格 5.6.4)
+    // --------------------------------------------------
+    console.log('\n--- 7. 分類化問題回報 (ReportCategory)、純 Hostname 脫敏與 3500 字元安全截斷測試 ---');
+    assert(
+      extractPureHostname('https://www.youtube.com/watch?v=SECRET_123&token=ABC#t=10s') === 'www.youtube.com',
+      'extractPureHostname 徹底剝除 protocol、pathname、search query 與 hash，僅保留純網域'
+    );
+    assert(
+      extractPureHostname('chrome://extensions/?id=abcdef') === 'unknown',
+      'extractPureHostname 自動將瀏覽器內部協定過濾為 unknown'
+    );
+    assert(
+      inferReportCategory({ errorCode: 'ERR_P2P_TIMEOUT' }) === 'P2P_CONNECTION' &&
+        inferReportCategory({ errorCode: 'ERR_SERVER_UNREACHABLE' }) === 'P2P_CONNECTION' &&
+        inferReportCategory({ errorCode: 'ERR_PLAYBACK_CONTENTION' }) === 'PLATFORM_COMPAT' &&
+        inferReportCategory({ errorCode: 'ERR_SEND_MESSAGE_FAILED' }) === 'SYNC_BEHAVIOR',
+      'inferReportCategory 依 errorCode 自動精準推斷三大分類 (P2P_CONNECTION / PLATFORM_COMPAT / SYNC_BEHAVIOR)'
+    );
+
+    const compatReport = buildUnifiedDiagnosticReport({
+      roomState: null,
+      category: 'PLATFORM_COMPAT',
+      hostname: 'https://ani.gamer.com.tw/animeVideo.php?sn=38210&token=MY_SECRET_COOKIE',
+      platformId: 'gamer',
+      isSupportedSite: true,
+      userSummary: '下一集按鈕未自動跳轉\r\nFAKE_LOG_INJECTION'
+    });
+    const compatUrl = new URL(compatReport.githubIssueUrl);
+    assert(
+      compatReport.category === 'PLATFORM_COMPAT' &&
+        compatUrl.searchParams.get('labels') === 'bug,compatibility' &&
+        (compatUrl.searchParams.get('title') || '').startsWith('[Platform Compat] ani.gamer.com.tw -'),
+      'PLATFORM_COMPAT 報告產出正確之 Title ([Platform Compat] <hostname>) 與 Labels (bug,compatibility)'
+    );
+    assert(
+      !compatReport.markdownReport.includes('animeVideo.php') &&
+        !compatReport.markdownReport.includes('38210') &&
+        !compatReport.markdownReport.includes('MY_SECRET_COOKIE') &&
+        !compatReport.markdownReport.includes('\r\nFAKE_LOG_INJECTION'),
+      'PLATFORM_COMPAT 報告嚴格剝離 URL path/query 參數並對 userSummary 執行 CRLF 防注入脫敏'
+    );
+
+    const syncReport = buildUnifiedDiagnosticReport({
+      roomState: {
+        roomId: 'RM8899',
+        isHost: true,
+        allowGuestControl: false,
+        serverUrl: 'https://syncine.fly.dev',
+        mode: 'DEFAULT',
+        connectedPeerCount: 3
+      },
+      category: 'SYNC_BEHAVIOR',
+      userSummary: '暫停後觀眾端慢了 6 秒'
+    });
+    const syncUrl = new URL(syncReport.githubIssueUrl);
+    assert(
+      syncReport.category === 'SYNC_BEHAVIOR' &&
+        syncUrl.searchParams.get('labels') === 'bug,sync' &&
+        (syncUrl.searchParams.get('title') || '').startsWith('[Sync Behavior] [DEFAULT]'),
+      'SYNC_BEHAVIOR 報告產出正確之 Title ([Sync Behavior] [<mode>]) 與 Labels (bug,sync)'
+    );
+
+    // 製造超長日誌驗證 > 3500 字元 URL body 自動截斷保護，同時剪貼簿 markdownReport 保持完整
+    const hugeP2pLogs = Array.from({ length: 80 }, (_, idx) => `[12:00:${String(idx % 60).padStart(2, '0')}] [INFO] [STUN_GATHER] Candidate check #${idx} padding=${'X'.repeat(55)}`).join('\n');
+    const p2pReport = buildUnifiedDiagnosticReport({
+      roomState: {
+        roomId: 'P2P777',
+        isHost: false,
+        allowGuestControl: false,
+        serverUrl: 'https://syncine.fly.dev',
+        mode: 'P2P',
+        p2pStatus: 'DISCONNECTED'
+      },
+      errorCode: 'ERR_P2P_TIMEOUT',
+      p2pMarkdown: hugeP2pLogs
+    });
+    const p2pUrl = new URL(p2pReport.githubIssueUrl);
+    const p2pBodyParam = p2pUrl.searchParams.get('body') || '';
+    assert(
+      p2pReport.category === 'P2P_CONNECTION' &&
+        p2pReport.truncated === true &&
+        p2pBodyParam.length <= MAX_GITHUB_URL_BODY_CHARS &&
+        p2pReport.markdownReport.length > MAX_GITHUB_URL_BODY_CHARS &&
+        p2pUrl.searchParams.get('labels') === 'bug,p2p',
+      `P2P_CONNECTION 超長報告 (>3500字元) 自動觸發 URL 安全截斷 (urlBody=${p2pBodyParam.length} <= ${MAX_GITHUB_URL_BODY_CHARS}, fullMarkdown=${p2pReport.markdownReport.length}, truncated=true)`
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

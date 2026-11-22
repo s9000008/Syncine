@@ -177,16 +177,21 @@ export class P2PLogger {
     const code = params.errorCode || 'ERR_P2P_TIMEOUT';
     const title = `[P2P Connection] ${code} 連線異常回報`;
 
-    const body = [
+    const rawBody = [
       '### 📌 問題現象描述',
       'P2P 連線失敗或逾時。',
       '',
       params.markdownReport,
       '',
       '### 🖥️ 作業系統與瀏覽器環境',
-      `- 系統: ${navigator.platform || 'Windows'}`,
-      `- 瀏覽器: ${navigator.userAgent.includes('Edg') ? 'Microsoft Edge' : 'Google Chrome'}`
+      `- 系統: ${typeof navigator !== 'undefined' && navigator.platform ? navigator.platform : 'Windows'}`,
+      `- 瀏覽器: ${typeof navigator !== 'undefined' && navigator.userAgent?.includes('Edg') ? 'Microsoft Edge' : 'Google Chrome'}`
     ].join('\n');
+
+    const body =
+      rawBody.length > 3500
+        ? rawBody.slice(0, 3380) + '\n\n> ⚠️ 預填內容超過 3500 字元已自動截斷，請貼上剪貼簿完整報告。'
+        : rawBody;
 
     const query = new URLSearchParams({
       title,

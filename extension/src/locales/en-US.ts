@@ -57,6 +57,8 @@ export const enUS: TranslationSchema = {
     supportedListTitle: '📌 Supported Platforms (18 Official Sites)',
     supportedListUniversalNote: '💡 Triple-click the version badge above for Experimental Universal <video> Mode',
     supportedListUniversalActive: '🔓 Experimental Universal HTML5 <video> & Candidate Mode Active',
+    reportSiteCompatBtn: 'Report site support / compatibility issue',
+    reportConnectionQuickBtn: 'Report Connection',
   },
   connectionModes: {
     modeLabel: 'Connection Mode',
@@ -152,6 +154,32 @@ export const enUS: TranslationSchema = {
     conflictCopyReportBtn: 'Copy Conflict Log',
     conflictReportGithubBtn: 'Report Conflict',
     conflictDismissBtn: 'Dismiss',
+    syncAnomalyQuickBtn: 'Out of sync?',
+    reportTruncatedToast: 'URL body truncated for safety; full report copied to clipboard (press Ctrl+V on GitHub)!',
+    issueReporter: {
+      modalTitle: 'Categorized Issue & Diagnostic Report',
+      modalSubtitle: 'Attaches zero-permission sanitized telemetry (no full URLs, cookies, or private tokens)',
+      targetDomainLabel: 'Target Domain (Hostname only):',
+      summaryLabel: 'Brief Summary (Optional, max 200 chars):',
+      summaryPlaceholder: 'e.g., Next episode did not auto-redirect, pause state out of sync...',
+      submitGithubBtn: 'Open GitHub Issue (& copy full report)',
+      copyOnlyBtn: 'Copy Report Only',
+      cancelBtn: 'Cancel',
+      categories: {
+        PLATFORM_COMPAT: {
+          title: '🎬 Platform Support & Compatibility',
+          desc: 'Video element not detected, episode/playlist navigation failed, playback contention, or new site request',
+        },
+        SYNC_BEHAVIOR: {
+          title: '⚡ Playback Sync & Room Behavior',
+          desc: 'Play / Pause / Seek out of sync, 5s heartbeat drift not corrected, redirect or host migration issue',
+        },
+        P2P_CONNECTION: {
+          title: '🌐 P2P & Network Connection',
+          desc: 'PeerJS signaling failure, ICE traversal timeout, frequent disconnects, or relay/self-hosted server unreachable',
+        },
+      },
+    },
   },
   languageSelector: {
     label: 'Language',

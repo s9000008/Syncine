@@ -17,6 +17,7 @@ interface ActiveRoomPanelProps {
   onTogglePermission: (allow: boolean) => void;
   onSyncCurrentTab: () => void;
   onLeaveRoom: () => void;
+  onReportSyncAnomaly?: () => void;
   t: any;
 }
 
@@ -33,6 +34,7 @@ export const ActiveRoomPanel: React.FC<ActiveRoomPanelProps> = ({
   onTogglePermission,
   onSyncCurrentTab,
   onLeaveRoom,
+  onReportSyncAnomaly,
   t
 }) => {
   const pendingRequests = roomState.pendingJoinRequests || [];
@@ -98,16 +100,28 @@ export const ActiveRoomPanel: React.FC<ActiveRoomPanelProps> = ({
           </button>
         </div>
 
-        <div className="text-[11px] text-slate-400 flex items-center justify-between border-t border-slate-700/60 pt-2">
+        <div className="text-[11px] text-slate-400 flex items-center justify-between border-t border-slate-700/60 pt-2 gap-2">
           <span className="flex items-center gap-1 font-medium text-slate-300">
             <Users className="w-3.5 h-3.5 text-emerald-400" />
             {t.roomUi.membersPrefix}{' '}
             <strong className="text-emerald-400 text-xs">{t.roomUi.membersCount(currentMemberCount)}</strong>
           </span>
-          <span className="text-emerald-400 font-semibold flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            {roomState.mode === 'P2P' ? t.connectionModes.p2p.roomStatus : t.connectionModes.default.roomStatus}
-          </span>
+          <div className="flex items-center gap-2">
+            {onReportSyncAnomaly && (
+              <button
+                type="button"
+                data-testid="report-sync-anomaly-btn"
+                onClick={onReportSyncAnomaly}
+                className="text-[10px] text-slate-400 hover:text-amber-300 underline decoration-dotted transition cursor-pointer"
+              >
+                {t.roomUi.syncAnomalyQuickBtn}
+              </button>
+            )}
+            <span className="text-emerald-400 font-semibold flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              {roomState.mode === 'P2P' ? t.connectionModes.p2p.roomStatus : t.connectionModes.default.roomStatus}
+            </span>
+          </div>
         </div>
       </div>
 
