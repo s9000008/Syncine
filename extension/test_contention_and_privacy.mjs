@@ -320,8 +320,17 @@ async function runTests() {
     assert(
       compatReport.category === 'PLATFORM_COMPAT' &&
         compatUrl.searchParams.get('labels') === 'bug,compatibility' &&
-        (compatUrl.searchParams.get('title') || '').startsWith('[Platform Compat] ani.gamer.com.tw -'),
-      'PLATFORM_COMPAT 報告產出正確之 Title ([Platform Compat] <hostname>) 與 Labels (bug,compatibility)'
+        compatUrl.searchParams.get('title') === '[Platform Compat] ani.gamer.com.tw - 平台適配問題',
+      'PLATFORM_COMPAT 報告產出精確之 Title ([Platform Compat] ani.gamer.com.tw - 平台適配問題) 與 Labels (bug,compatibility)'
+    );
+    assert(
+      compatReport.markdownReport.includes('### 📌 問題分類與現象描述') &&
+        compatReport.markdownReport.includes('### 🧩 執行環境與系統摘要') &&
+        compatReport.markdownReport.includes('### 🔍 分類專屬診斷遙測') &&
+        compatReport.markdownReport.includes('正式支援 (Official)') &&
+        !compatReport.markdownReport.includes('ICE 候選者計數摘要') &&
+        !compatReport.markdownReport.includes('房間成員狀態'),
+      'PLATFORM_COMPAT 報告嚴格僅輸出平台適配與 CONTENTION 專屬遙測，不混雜 P2P 或房間成員無關區塊'
     );
     assert(
       !compatReport.markdownReport.includes('animeVideo.php') &&
@@ -347,8 +356,15 @@ async function runTests() {
     assert(
       syncReport.category === 'SYNC_BEHAVIOR' &&
         syncUrl.searchParams.get('labels') === 'bug,sync' &&
-        (syncUrl.searchParams.get('title') || '').startsWith('[Sync Behavior] [DEFAULT]'),
-      'SYNC_BEHAVIOR 報告產出正確之 Title ([Sync Behavior] [<mode>]) 與 Labels (bug,sync)'
+        syncUrl.searchParams.get('title') === '[Sync Behavior] [DEFAULT] 同步行為異常',
+      'SYNC_BEHAVIOR 報告產出精確之 Title ([Sync Behavior] [DEFAULT] 同步行為異常) 與 Labels (bug,sync)'
+    );
+    assert(
+      syncReport.markdownReport.includes('房間成員狀態') &&
+        syncReport.markdownReport.includes('SYNC / SESSION / CONTENTION 背景狀態機事件軌跡') &&
+        !syncReport.markdownReport.includes('ICE 候選者計數摘要') &&
+        !syncReport.markdownReport.includes('網站支援狀態'),
+      'SYNC_BEHAVIOR 報告嚴格僅輸出房間成員狀態與近 15 筆 SYNC/SESSION/CONTENTION 事件軌跡'
     );
 
     // 製造超長日誌驗證 > 3500 字元 URL body 自動截斷保護，同時剪貼簿 markdownReport 保持完整
@@ -363,10 +379,24 @@ async function runTests() {
         p2pStatus: 'DISCONNECTED'
       },
       errorCode: 'ERR_P2P_TIMEOUT',
+      p2pDiagnostic: {
+        status: 'DISCONNECTED',
+        retryCount: 2,
+        candidatesSummary: { host: 2, srflx: 1, relay: 0 }
+      },
       p2pMarkdown: hugeP2pLogs
     });
     const p2pUrl = new URL(p2pReport.githubIssueUrl);
     const p2pBodyParam = p2pUrl.searchParams.get('body') || '';
+    assert(
+      p2pReport.category === 'P2P_CONNECTION' &&
+        p2pUrl.searchParams.get('title') === '[P2P Connection] ERR_P2P_TIMEOUT 連線異常回報' &&
+        p2pReport.markdownReport.includes('- **P2P 連線狀態 (P2PStatus)**: DISCONNECTED') &&
+        p2pReport.markdownReport.includes('- **退避重試次數 (retryCount)**: 2 次') &&
+        p2pReport.markdownReport.includes('- **ICE 候選者計數摘要**: host: 2, srflx: 1, relay: 0') &&
+        !p2pReport.markdownReport.includes('網站支援狀態'),
+      'P2P_CONNECTION 報告嚴格輸出 retryCount、P2PStatus、ICE 候選者計數摘要與 p2pLogger 分階段脫敏日誌'
+    );
     assert(
       p2pReport.category === 'P2P_CONNECTION' &&
         p2pReport.truncated === true &&

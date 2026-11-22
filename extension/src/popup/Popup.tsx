@@ -484,26 +484,48 @@ export default function Popup() {
             : null;
           const fallbackReport = [
             '### 📌 問題分類與現象描述',
-            `- **回報分類**: \`${inferredCat}\``,
+            `- **回報類別**: \`${inferredCat}\``,
             `- **使用者簡述**: ${fallbackDetail}`,
+            '- **重現步驟**:',
+            '  1. 開啟目標影片分頁並啟動 Syncine',
+            '  2. 建立或加入同步觀影房間',
+            '  3. 觸發異常之具體操作：',
+            '- **預期與實際現象**:',
+            '  - 預期現象：正常連線並即時同步播放狀態',
+            '  - 實際現象：(請於此補充實際看到之畫面或錯誤現象)',
             '',
-            t.roomUi.diagnosticFallbackTitle,
+            '### 🧩 執行環境與系統摘要',
             `- **${t.roomUi.diagnosticVersionLabel}**: Syncine ${getVersion()} (Chrome MV3)`,
             `- **${t.roomUi.diagnosticModeLabel}**: ${connectionMode}`,
-            `- **目標網域 (僅 Hostname)**: ${pureHost} (${detectedPlatformId})`,
             `- **${t.roomUi.diagnosticErrorCodeLabel}**: ${fallbackCode}`,
-            ...(conflictLine ? [conflictLine] : []),
             `- **${t.roomUi.diagnosticTimestampLabel}**: ${new Date().toISOString()}`,
+            '',
+            '### 🔍 分類專屬診斷遙測',
+            ...(inferredCat === 'PLATFORM_COMPAT'
+              ? [
+                  `- **目標網域 (僅 Hostname)**: ${pureHost}`,
+                  `- **平台識別碼 (platformId)**: ${detectedPlatformId}`,
+                  ...(conflictLine ? [conflictLine] : [])
+                ]
+              : inferredCat === 'P2P_CONNECTION'
+              ? [
+                  `- **P2P 連線狀態 (P2PStatus)**: ${roomState?.p2pStatus || 'DISCONNECTED'}`,
+                  `- **房間連線狀態**: ${roomState?.connectionStatus || 'DISCONNECTED'}`
+                ]
+              : [
+                  `- **房間成員狀態**: 成員數 ${roomState?.connectedPeerCount || 1} 人 | 連線狀態 ${roomState?.connectionStatus || 'IDLE'}`,
+                  `- **目前同步網域 (僅 Hostname)**: ${pureHost} (${detectedPlatformId})`
+                ]),
             '',
             `> 💡 ${t.roomUi.diagnosticDetailPrefix}: ${fallbackDetail}`
           ].join('\n');
           const repoBase = 'https://github.com/s9000008/Syncine/issues/new';
           const title =
             inferredCat === 'PLATFORM_COMPAT'
-              ? `[Platform Compat] ${pureHost !== 'unknown' ? pureHost : 'video-site'} - ${fallbackCode}`
+              ? `[Platform Compat] ${pureHost !== 'unknown' ? pureHost : 'video-site'} - ${reqObj.errorCode ? fallbackCode : '平台適配問題'}`
               : inferredCat === 'P2P_CONNECTION'
               ? `[P2P Connection] ${fallbackCode} 連線異常回報`
-              : `[Sync Behavior] [${connectionMode}] ${fallbackCode}`;
+              : `[Sync Behavior] [${connectionMode}] ${reqObj.errorCode ? fallbackCode : '同步行為異常'}`;
           const labels =
             inferredCat === 'PLATFORM_COMPAT'
               ? 'bug,compatibility'

@@ -813,7 +813,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             payload: { errorCode: requestedCode }
           } as ExtensionMessage)
             .then((res) => {
-              const p2pMd = res?.success ? res?.data?.markdownReport : undefined;
+              const p2pData = res?.success ? res?.data : undefined;
               const report = buildUnifiedDiagnosticReport({
                 roomState: currentRoomState,
                 category: requestedCategory,
@@ -822,7 +822,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
                 platformId: requestedPlatformId,
                 isSupportedSite: requestedIsSupported,
                 userSummary: requestedSummary,
-                p2pMarkdown: p2pMd
+                p2pDiagnostic: p2pData,
+                p2pMarkdown: p2pData?.markdownReport
               });
               sendResponse({ success: true, data: report });
             })

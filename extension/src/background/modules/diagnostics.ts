@@ -1,5 +1,6 @@
 import {
   DiagnosticReportRequestPayload,
+  P2PDiagnosticData,
   PlaybackConflictState,
   ReportCategory,
   RoomStateInfo,
@@ -185,12 +186,12 @@ function getSafeEnvironmentCategory(): string {
 function getCategoryDisplayName(category: ReportCategory): string {
   switch (category) {
     case 'PLATFORM_COMPAT':
-      return '平台支援與適配異常 (Platform Compatibility)';
+      return '平台支援與適配異常';
     case 'P2P_CONNECTION':
-      return 'P2P 與網路連線異常 (P2P & Network Connection)';
+      return 'P2P 與網路連線異常';
     case 'SYNC_BEHAVIOR':
     default:
-      return '影音同步與房間異常 (Sync & Room Behavior)';
+      return '影音同步與房間異常';
   }
 }
 
@@ -209,6 +210,16 @@ function getDefaultProblemDescription(category: ReportCategory, isContention: bo
   }
 }
 
+function resolvePlatformSupportLabel(cleanPlatform: string, isSupportedSite?: boolean): string {
+  if (cleanPlatform !== 'unknown' && cleanPlatform !== 'universal' && isSupportedSite !== false) {
+    return '正式支援 (Official)';
+  }
+  if (cleanPlatform === 'universal' || (isSupportedSite === true && cleanPlatform === 'unknown')) {
+    return '通用彩蛋 (Universal Easter Egg)';
+  }
+  return '未收錄 (Unlisted)';
+}
+
 export function buildUnifiedDiagnosticReport(params: {
   roomState: RoomStateInfo | null;
   category?: ReportCategory;
@@ -219,6 +230,7 @@ export function buildUnifiedDiagnosticReport(params: {
   userSummary?: string;
   extensionVersion?: string;
   p2pMarkdown?: string;
+  p2pDiagnostic?: Partial<P2PDiagnosticData>;
 }): UnifiedDiagnosticReport {
   const { roomState } = params;
   const conflict = roomState?.playbackConflict;
@@ -231,6 +243,7 @@ export function buildUnifiedDiagnosticReport(params: {
     mode: roomState?.mode
   });
 
+  const explicitErrorCode = params.errorCode ? sanitizeLog(params.errorCode, 48) : '';
   const defaultCodeByCategory =
     contentionDetected
       ? CONTENTION_ERROR_CODE
@@ -240,8 +253,7 @@ export function buildUnifiedDiagnosticReport(params: {
       ? 'PLATFORM_COMPAT_CHECK'
       : 'DIAGNOSTIC_SNAPSHOT';
 
-  const rawCode = params.errorCode || defaultCodeByCategory;
-  const errorCode = sanitizeLog(rawCode, 48) || defaultCodeByCategory;
+  const errorCode = explicitErrorCode || defaultCodeByCategory;
   const version = sanitizeLog(params.extensionVersion || getSafeExtensionVersion(), 24);
   const mode = roomState?.mode || 'DEFAULT';
   const maskedRoom = roomState?.roomId ? maskIdentifier(roomState.roomId) : 'N/A';
@@ -254,118 +266,171 @@ export function buildUnifiedDiagnosticReport(params: {
   const isContentionIssue = contentionDetected || errorCode === CONTENTION_ERROR_CODE;
   const summaryText = cleanUserSummary || getDefaultProblemDescription(category, isContentionIssue);
 
-  const buildReportLines = (eventLimit: number, p2pMaxChars?: number): string[] => {
+  const buildReportLines = (eventLimit: number): string[] => {
+    // 共同基礎區段 1 & 2 (嚴格對齊規格 5.6.4 第 2 項)
     const out: string[] = [
       '### 📌 問題分類與現象描述',
-      `- **回報分類**: \`${category}\` — ${getCategoryDisplayName(category)}`,
+      `- **回報類別**: \`${category}\` (${getCategoryDisplayName(category)})`,
       `- **使用者簡述**: ${summaryText}`,
-      '- **重現步驟**: 1. 開啟目標影片分頁 -> 2. 建立或加入同步房間 -> 3. 觸發異常現象',
-      '- **預期與實際現象**: (請於此補充實際畫面表現或控制反應)',
+      '- **重現步驟**:',
+      '  1. 開啟目標影片分頁並啟動 Syncine',
+      '  2. 建立或加入同步觀影房間',
+      '  3. 觸發異常之具體操作：',
+      '- **預期與實際現象**:',
+      '  - 預期現象：正常連線並即時同步播放狀態',
+      '  - 實際現象：(請於此補充實際看到之畫面或錯誤現象)',
       '',
       '### 🧩 執行環境與系統摘要',
-      '### 🛠️ Syncine 綜合診斷報告 (Diagnostic Report)',
       `- **擴充套件版本**: Syncine v${version} (Chrome MV3)`,
-      `- **瀏覽器與系統大類**: ${getSafeEnvironmentCategory()}`,
+      `- **瀏覽器與 OS 大類**: ${getSafeEnvironmentCategory()}`,
       `- **連線模式**: ${mode}`,
       `- **房間角色**: ${getRoomRoleLabel(roomState)}`,
       `- **房間識別碼**: ${maskedRoom}`,
       `- **觸發代碼**: ${errorCode}`,
-      `- **時間戳**: ${nowIso}`,
+      `- **ISO-8601 時間戳**: ${nowIso}`,
       '',
       '### 🔍 分類專屬診斷遙測'
     ];
 
-    if (category === 'PLATFORM_COMPAT' || isContentionIssue) {
-      const supportLabel =
-        params.isSupportedSite === true
-          ? '正式支援或已啟用 (Supported / Active)'
-          : params.isSupportedSite === false
-          ? '未收錄或通用模式未啟用 (Unsupported / Unlisted)'
-          : cleanPlatform !== 'unknown'
-          ? `已識別平台 (${cleanPlatform})`
-          : '未指定 (N/A)';
-      out.push(`- **目標網域 (僅 Hostname)**: ${cleanHost} (${cleanPlatform})`);
+    // 分類專屬遙測區段 (嚴格依三大分類各自獨立輸出專屬欄位與對應事件，不混雜其他分類遙測)
+    if (category === 'PLATFORM_COMPAT') {
+      const supportLabel = resolvePlatformSupportLabel(cleanPlatform, params.isSupportedSite);
+      const conflictLimit = Math.min(10, eventLimit);
+
+      out.push(`- **目標網域 (僅 Hostname)**: ${cleanHost}`);
+      out.push(`- **平台識別碼 (platformId)**: ${cleanPlatform}`);
       out.push(`- **網站支援狀態**: ${supportLabel}`);
-    }
 
-    if (category === 'SYNC_BEHAVIOR') {
-      out.push(`- **房間成員數**: ${roomState?.connectedPeerCount || 1}`);
-      out.push(`- **房間連線狀態**: ${roomState?.connectionStatus || 'IDLE'}`);
-      if (cleanHost !== 'unknown') {
-        out.push(`- **目標網域 (僅 Hostname)**: ${cleanHost} (${cleanPlatform})`);
+      if (conflict && (conflict.detected || conflict.reversalCount > 0)) {
+        const conflictHost = extractPureHostname(conflict.hostname || cleanHost);
+        const conflictPlatform = sanitizeTextForDiagnostic(conflict.platformId || cleanPlatform, 32);
+        out.push(
+          `- **播放控制衝突狀態 (playbackConflict)**: ${
+            conflict.circuitBreakerActive ? '斷路器已啟動 (Circuit Breaker Active)' : '監測中 (Monitoring)'
+          } | 反轉次數: ${conflict.reversalCount} | 網域: ${conflictHost} (${conflictPlatform})`
+        );
+
+        const recentConflictEvents = Array.isArray(conflict.recentEvents)
+          ? conflict.recentEvents.slice(-conflictLimit)
+          : [];
+        if (recentConflictEvents.length > 0) {
+          out.push('');
+          out.push(`#### ⚠️ 近 ${recentConflictEvents.length} 筆 CONTENTION 狀態反轉事件`);
+          out.push('```text');
+          for (const evt of recentConflictEvents) {
+            const timeStr = new Date(evt.timestamp).toISOString().split('T')[1]?.slice(0, 8) || '00:00:00';
+            const evtType = sanitizeLog(evt.type, 32);
+            const evtAction = sanitizeLog(evt.observedAction, 12);
+            const evtExpected = sanitizeLog(evt.expectedState, 12);
+            out.push(
+              `[${timeStr}] ${evtType} | observed=${evtAction} expected=${evtExpected} | delta=${Math.max(0, Math.round(evt.deltaMs))}ms | userInput=${evt.hadRecentUserInput ? 'Y' : 'N'}`
+            );
+          }
+          out.push('```');
+        }
+      } else {
+        out.push('- **播放控制衝突狀態 (playbackConflict)**: 正常 (未偵測到異常播放反轉)');
       }
-    }
 
-    if (category === 'P2P_CONNECTION') {
-      out.push(`- **P2P 狀態機**: ${roomState?.p2pStatus || 'DISCONNECTED'}`);
-      out.push(`- **房間連線狀態**: ${roomState?.connectionStatus || 'DISCONNECTED'}`);
-      out.push(`- **房間成員數**: ${roomState?.connectedPeerCount || 1}`);
-    }
-
-    if (conflict && (conflict.detected || conflict.reversalCount > 0)) {
-      const conflictHost = extractPureHostname(conflict.hostname || cleanHost);
-      const conflictPlatform = sanitizeTextForDiagnostic(conflict.platformId || cleanPlatform, 32);
-      out.push('');
-      out.push('#### ⚠️ 播放控制權衝突遙測 (Playback Contention Telemetry)');
-      out.push(
-        `- **保護狀態**: ${conflict.circuitBreakerActive ? '斷路器已啟動 (Circuit Breaker Active)' : '監測中 (Monitoring)'}`
-      );
-      out.push(`- **目標網域 (僅 Hostname)**: ${conflictHost} (${conflictPlatform})`);
-      out.push(`- **短時間狀態反轉次數**: ${conflict.reversalCount}`);
-      out.push(
-        '- **可能原因與建議**: 疑似頁面存在其他第三方同步／播放控制擴充套件同時操作 `<video>`，建議暫時停用其他同類擴充套件後重新整理分頁。'
-      );
-
-      const recentConflictEvents = Array.isArray(conflict.recentEvents)
-        ? conflict.recentEvents.slice(-Math.min(10, eventLimit))
-        : [];
-      if (recentConflictEvents.length > 0) {
+      const contentionBgEvents = diagnosticBuffer.filter((e) => e.category === 'CONTENTION').slice(-conflictLimit);
+      if (contentionBgEvents.length > 0) {
         out.push('');
+        out.push(`#### 📋 近 ${contentionBgEvents.length} 筆背景 CONTENTION 事件紀錄`);
         out.push('```text');
-        for (const evt of recentConflictEvents) {
+        for (const evt of contentionBgEvents) {
+          const timeStr = evt.timestamp.split('T')[1]?.slice(0, 8) || evt.timestamp;
+          out.push(`[${timeStr}] [${evt.category}] ${evt.event}${evt.detail ? ` — ${evt.detail}` : ''}`);
+        }
+        out.push('```');
+      }
+      out.push('');
+    } else if (category === 'SYNC_BEHAVIOR') {
+      const syncLimit = Math.min(15, eventLimit);
+      out.push(
+        `- **房間成員狀態**: 成員數 ${roomState?.connectedPeerCount || 1} 人 | 連線狀態 ${
+          roomState?.connectionStatus || 'IDLE'
+        } | 觀眾控制權限 ${roomState?.allowGuestControl ? '已開放 (Interactive)' : '僅房主控制 (Controlled)'}`
+      );
+      if (cleanHost !== 'unknown') {
+        out.push(`- **目前同步網域 (僅 Hostname)**: ${cleanHost} (${cleanPlatform})`);
+      }
+
+      const recentFlips = Array.isArray(conflict?.recentEvents) ? conflict!.recentEvents.slice(-syncLimit) : [];
+      if (recentFlips.length > 0) {
+        out.push('');
+        out.push('#### 🔄 播放器狀態翻轉與時間差 (State Flips & deltaMs)');
+        out.push('```text');
+        for (const evt of recentFlips) {
           const timeStr = new Date(evt.timestamp).toISOString().split('T')[1]?.slice(0, 8) || '00:00:00';
           const evtType = sanitizeLog(evt.type, 32);
           const evtAction = sanitizeLog(evt.observedAction, 12);
           const evtExpected = sanitizeLog(evt.expectedState, 12);
           out.push(
-            `[${timeStr}] ${evtType} | observed=${evtAction} expected=${evtExpected} | delta=${Math.max(0, Math.round(evt.deltaMs))}ms | userInput=${evt.hadRecentUserInput ? 'Y' : 'N'}`
+            `[${timeStr}] ${evtType} | ${evtExpected} -> ${evtAction} | delta=${Math.max(0, Math.round(evt.deltaMs))}ms | userInput=${evt.hadRecentUserInput ? 'Y' : 'N'}`
           );
         }
         out.push('```');
       }
-      out.push('');
-    } else {
-      out.push('- **播放控制衝突狀態**: 正常 (未偵測到異常播放反轉)');
-      out.push('');
-    }
 
-    const filteredBgEvents =
-      category === 'P2P_CONNECTION'
-        ? diagnosticBuffer.filter((e) => e.category === 'SESSION' || e.category === 'SYSTEM' || e.category === 'SYNC')
-        : diagnosticBuffer;
-    const recentBgEvents = filteredBgEvents.slice(-eventLimit);
-    if (recentBgEvents.length > 0) {
-      out.push('#### 📋 背景狀態機事件軌跡 (Sanitized Events)');
-      out.push('```text');
-      for (const evt of recentBgEvents) {
-        const timeStr = evt.timestamp.split('T')[1]?.slice(0, 8) || evt.timestamp;
-        out.push(`[${timeStr}] [${evt.category}] ${evt.event}${evt.detail ? ` — ${evt.detail}` : ''}`);
-      }
-      out.push('```');
+      const syncBgEvents = diagnosticBuffer
+        .filter((e) => e.category === 'SYNC' || e.category === 'SESSION' || e.category === 'CONTENTION')
+        .slice(-syncLimit);
       out.push('');
-    }
-
-    if (params.p2pMarkdown && params.p2pMarkdown.trim()) {
-      out.push('#### 🔗 WebRTC / P2P 補充遙測');
-      let cleanP2p = redactSensitiveStrings(params.p2pMarkdown.trim());
-      if (typeof p2pMaxChars === 'number' && cleanP2p.length > p2pMaxChars) {
-        const p2pLines = cleanP2p.split('\n');
-        cleanP2p = p2pLines.slice(0, 10).concat(['...(已精簡中間日誌)...'], p2pLines.slice(-8)).join('\n');
-        if (cleanP2p.length > p2pMaxChars) {
-          cleanP2p = cleanP2p.slice(0, p2pMaxChars) + '\n...(truncated)';
+      out.push(`#### 📋 近 ${syncBgEvents.length} 筆 SYNC / SESSION / CONTENTION 背景狀態機事件軌跡`);
+      if (syncBgEvents.length > 0) {
+        out.push('```text');
+        for (const evt of syncBgEvents) {
+          const timeStr = evt.timestamp.split('T')[1]?.slice(0, 8) || evt.timestamp;
+          out.push(`[${timeStr}] [${evt.category}] ${evt.event}${evt.detail ? ` — ${evt.detail}` : ''}`);
         }
+        out.push('```');
+      } else {
+        out.push('- (尚無近期背景狀態機事件)');
       }
-      out.push(cleanP2p);
+      out.push('');
+    } else if (category === 'P2P_CONNECTION') {
+      const p2pLimit = Math.min(15, eventLimit);
+      const p2pDiag = params.p2pDiagnostic;
+      const p2pStatus = p2pDiag?.status || roomState?.p2pStatus || 'DISCONNECTED';
+      const retryCount = typeof p2pDiag?.retryCount === 'number' ? p2pDiag.retryCount : 0;
+      const cands = p2pDiag?.candidatesSummary || { host: 0, srflx: 0, relay: 0 };
+
+      out.push(`- **P2P 連線狀態 (P2PStatus)**: ${p2pStatus}`);
+      out.push(`- **退避重試次數 (retryCount)**: ${retryCount} 次`);
+      out.push(`- **ICE 候選者計數摘要**: host: ${cands.host}, srflx: ${cands.srflx}, relay: ${cands.relay}`);
+
+      const structuredLogs = Array.isArray(p2pDiag?.recentLogs) ? p2pDiag!.recentLogs.slice(-p2pLimit) : [];
+      if (structuredLogs.length > 0) {
+        out.push('');
+        out.push(`#### 🔗 近 ${structuredLogs.length} 筆 p2pLogger 分階段脫敏日誌`);
+        out.push('```text');
+        for (const log of structuredLogs) {
+          const timeStr = new Date(log.timestamp).toISOString().split('T')[1]?.slice(0, 8) || '00:00:00';
+          const detailsStr = log.details ? ' ' + redactSensitiveStrings(JSON.stringify(log.details)) : '';
+          out.push(`[${timeStr}] [${log.level}] [${log.stage}] ${redactSensitiveStrings(log.event)}${detailsStr}`);
+        }
+        out.push('```');
+      } else if (params.p2pMarkdown && params.p2pMarkdown.trim()) {
+        out.push('');
+        out.push(`#### 🔗 p2pLogger 分階段脫敏日誌`);
+        const rawLines = redactSensitiveStrings(params.p2pMarkdown.trim()).split('\n');
+        const slicedLines = eventLimit < 15 && rawLines.length > eventLimit ? rawLines.slice(-eventLimit) : rawLines;
+        out.push('```text');
+        out.push(...slicedLines);
+        out.push('```');
+      }
+
+      const sessionBgEvents = diagnosticBuffer.filter((e) => e.category === 'SESSION').slice(-p2pLimit);
+      if (sessionBgEvents.length > 0) {
+        out.push('');
+        out.push(`#### 📋 背景 SESSION 事件軌跡 (近 ${sessionBgEvents.length} 筆)`);
+        out.push('```text');
+        for (const evt of sessionBgEvents) {
+          const timeStr = evt.timestamp.split('T')[1]?.slice(0, 8) || evt.timestamp;
+          out.push(`[${timeStr}] [${evt.category}] ${evt.event}${evt.detail ? ` — ${evt.detail}` : ''}`);
+        }
+        out.push('```');
+      }
       out.push('');
     }
 
@@ -379,38 +444,39 @@ export function buildUnifiedDiagnosticReport(params: {
   // 1. 完整未截斷 Markdown 報告 (供剪貼簿複製)
   const markdownReport = buildReportLines(15).join('\n');
 
-  // 2. 依三大分類組裝 GitHub Issue Title 與 Labels (規格 5.6.4)
+  // 2. 依三大分類組裝 GitHub Issue Title 與 Labels (嚴格對齊規格 5.6.4 第 1 項)
   const repoBase = 'https://github.com/s9000008/Syncine/issues/new';
   let issueTitle: string;
   let labels: string;
 
   if (category === 'PLATFORM_COMPAT') {
     const hostForTitle = cleanHost !== 'unknown' ? cleanHost : 'video-site';
-    const suffix = isContentionIssue
-      ? `${CONTENTION_ERROR_CODE} 播放控制權衝突回報`
-      : params.errorCode
-      ? errorCode
-      : '平台適配問題';
-    issueTitle = `[Platform Compat] ${hostForTitle} - ${suffix}`;
+    const titleRight =
+      explicitErrorCode
+        ? explicitErrorCode
+        : isContentionIssue
+        ? CONTENTION_ERROR_CODE
+        : '平台適配問題';
+    issueTitle = `[Platform Compat] ${hostForTitle} - ${titleRight}`;
     labels = 'bug,compatibility';
   } else if (category === 'P2P_CONNECTION') {
     issueTitle = `[P2P Connection] ${errorCode} 連線異常回報`;
     labels = 'bug,p2p';
   } else {
-    const syncSuffix = params.errorCode ? errorCode : '同步行為異常';
-    issueTitle = `[Sync Behavior] [${mode}] ${syncSuffix}`;
+    const syncRight = explicitErrorCode ? explicitErrorCode : '同步行為異常';
+    issueTitle = `[Sync Behavior] [${mode}] ${syncRight}`;
     labels = 'bug,sync';
   }
 
-  // 3. URL 長度安全截斷保護 (上限 3500 字元)
+  // 3. URL 長度安全截斷保護 (上限 3500 字元，僅保留摘要與最後 8 筆關鍵事件)
   let urlBody = markdownReport;
   let truncated = false;
 
   if (urlBody.length > MAX_GITHUB_URL_BODY_CHARS) {
     truncated = true;
     const truncationNotice =
-      '\n\n> ⚠️ **預填長度安全截斷提示**：因瀏覽器網址長度上限 (3500 字元)，此處僅保留最近 8 筆關鍵事件；**完整未截斷之脫敏報告已自動複製至您的剪貼簿**，可直接按 `Ctrl+V` 貼上覆蓋。';
-    const compactReport = buildReportLines(8, 900).join('\n');
+      '\n\n> ⚠️ **預填長度安全截斷提示**：因瀏覽器網址長度上限 (3500 字元)，此處僅保留摘要與最後 8 筆關鍵事件；**完整未截斷之脫敏報告已自動複製至您的剪貼簿**，可直接按 `Ctrl+V` 貼上覆蓋。';
+    const compactReport = buildReportLines(8).join('\n');
     if (compactReport.length + truncationNotice.length <= MAX_GITHUB_URL_BODY_CHARS) {
       urlBody = compactReport + truncationNotice;
     } else {
