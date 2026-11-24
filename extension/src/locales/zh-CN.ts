@@ -158,7 +158,7 @@ export const zhCN: TranslationSchema = {
     reportTruncatedToast: '报告较长，URL 已自动精简；完整脱敏报告已复制至剪贴板，可在 GitHub 按 Ctrl+V 粘贴！',
     issueReporter: {
       modalTitle: '问题分类反馈与诊断',
-      modalSubtitle: '反馈渠道：GitHub Issues（自动整合本机零权限脱敏遥测）',
+      modalSubtitle: '反馈渠道：GitHub Issues',
       targetDomainLabel: '反馈渠道：GitHub Issues',
       summaryLabel: '现象简述 (选填，上限 200 字):',
       summaryPlaceholder: '例如：点击下一集未自动跳转、暂停后对方仍在播放...',

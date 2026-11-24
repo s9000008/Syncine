@@ -158,7 +158,7 @@ export const enUS: TranslationSchema = {
     reportTruncatedToast: 'URL body truncated for safety; full report copied to clipboard (press Ctrl+V on GitHub)!',
     issueReporter: {
       modalTitle: 'Categorized Issue & Diagnostic Report',
-      modalSubtitle: 'Report Channel: GitHub Issues (with zero-permission sanitized telemetry)',
+      modalSubtitle: 'Report Channel: GitHub Issues',
       targetDomainLabel: 'Report Channel: GitHub Issues',
       summaryLabel: 'Brief Summary (Optional, max 200 chars):',
       summaryPlaceholder: 'e.g., Next episode did not auto-redirect, pause state out of sync...',

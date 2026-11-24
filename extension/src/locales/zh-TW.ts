@@ -157,7 +157,7 @@ export const zhTW = {
     reportTruncatedToast: '報告較長，URL 已自動精簡；完整脫敏報告已複製至剪貼簿，可於 GitHub 按 Ctrl+V 貼上！',
     issueReporter: {
       modalTitle: '問題分類回報與診斷',
-      modalSubtitle: '回報管道：GitHub Issues（自動整合本機零權限脫敏遙測）',
+      modalSubtitle: '回報管道：GitHub Issues',
       targetDomainLabel: '回報管道：GitHub Issues',
       summaryLabel: '現象簡述 (選填，上限 200 字):',
       summaryPlaceholder: '例如：點擊下一集未自動跳轉、暫停後對方仍在播放...',
