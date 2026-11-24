@@ -81,7 +81,7 @@ export const enUS: TranslationSchema = {
     default: {
       selectOption: '2. Official Relay Server (Default)',
       serverStatusLabel: 'Relay Server Status:',
-      serverOnline: 'Online (Fly.io)',
+      serverOnline: 'Server Ready (Online)',
       serverOffline: 'Offline (Check network)',
       serverProbing: 'Probing...',
       description: 'Connect via official relay server for instant, stable sync across any network.',
@@ -158,8 +158,8 @@ export const enUS: TranslationSchema = {
     reportTruncatedToast: 'URL body truncated for safety; full report copied to clipboard (press Ctrl+V on GitHub)!',
     issueReporter: {
       modalTitle: 'Categorized Issue & Diagnostic Report',
-      modalSubtitle: 'Attaches zero-permission sanitized telemetry (no full URLs, cookies, or private tokens)',
-      targetDomainLabel: 'Target Domain (Hostname only):',
+      modalSubtitle: 'Report Channel: GitHub Issues (with zero-permission sanitized telemetry)',
+      targetDomainLabel: 'Report Channel: GitHub Issues',
       summaryLabel: 'Brief Summary (Optional, max 200 chars):',
       summaryPlaceholder: 'e.g., Next episode did not auto-redirect, pause state out of sync...',
       submitGithubBtn: 'Open GitHub Issue (& copy full report)',

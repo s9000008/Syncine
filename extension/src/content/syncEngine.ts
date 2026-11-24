@@ -482,14 +482,18 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
-    if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
+    if (isCurrentPlatformAdPlaying()) return;
+    // 若處於程式化保護窗內，僅在當前期望狀態非 PAUSED 時略過（若期望為 PAUSED 卻收到 PLAY，代表外部腳本反向搶奪，必須進入衝突檢測）
+    if (isProgrammatic() && roomPlaybackState !== 'PAUSED') return;
 
     const isGuestWithoutControl = !roomState.isHost && !roomState.allowGuestControl;
     if (isGuestWithoutControl) {
       if (roomPlaybackState === 'PAUSED') {
         const hadUserInput = contentionDetector.hasRecentUserInteraction();
         syncContentionContext();
-        reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PLAY', !hadUserInput));
+        const flipState = contentionDetector.recordObservedMediaFlip('PLAY', !hadUserInput);
+        const currentConflict = contentionDetector.getConflictState();
+        reportPlaybackContention(flipState || (currentConflict.reversalCount > 0 ? currentConflict : null));
         if (contentionDetector.shouldThrottleRollback()) {
           console.warn('[Syncine Contention] 偵測到控制權拉扯衝突，暫時節流被動回滾 (PAUSE)');
           return;
@@ -506,9 +510,12 @@ function attachVideoListeners(video: HTMLVideoElement): void {
     }
 
     syncContentionContext();
-    reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PLAY', false));
+    const hostPlayFlip = contentionDetector.recordObservedMediaFlip('PLAY', false);
+    const hostPlayConflict = contentionDetector.getConflictState();
+    reportPlaybackContention(hostPlayFlip || (hostPlayConflict.reversalCount > 0 ? hostPlayConflict : null));
 
     roomPlaybackState = 'PLAYING';
+    contentionDetector.recordSyncineEnforcement('PLAYING', false);
     chrome.runtime.sendMessage({
       type: 'BG_SYNC_STATE',
       data: {
@@ -528,8 +535,10 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
-    if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
+    if (isCurrentPlatformAdPlaying()) return;
     if (video.seeking || isUserSeeking) return;
+    // 若處於程式化保護窗內，僅在當前期望狀態非 PLAYING 時略過（若期望為 PLAYING 卻收到 PAUSE，代表外部腳本反向搶奪，必須進入衝突檢測）
+    if (isProgrammatic() && roomPlaybackState !== 'PLAYING') return;
 
     hostStallActive = false;
 
@@ -538,7 +547,9 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       if (roomPlaybackState === 'PLAYING') {
         const hadUserInput = contentionDetector.hasRecentUserInteraction();
         syncContentionContext();
-        reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PAUSE', !hadUserInput));
+        const flipState = contentionDetector.recordObservedMediaFlip('PAUSE', !hadUserInput);
+        const currentConflict = contentionDetector.getConflictState();
+        reportPlaybackContention(flipState || (currentConflict.reversalCount > 0 ? currentConflict : null));
         if (contentionDetector.shouldThrottleRollback()) {
           console.warn('[Syncine Contention] 偵測到控制權拉扯衝突，暫時節流被動回滾 (PLAY)');
           return;
@@ -555,9 +566,12 @@ function attachVideoListeners(video: HTMLVideoElement): void {
     }
 
     syncContentionContext();
-    reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PAUSE', false));
+    const hostPauseFlip = contentionDetector.recordObservedMediaFlip('PAUSE', false);
+    const hostPauseConflict = contentionDetector.getConflictState();
+    reportPlaybackContention(hostPauseFlip || (hostPauseConflict.reversalCount > 0 ? hostPauseConflict : null));
 
     roomPlaybackState = 'PAUSED';
+    contentionDetector.recordSyncineEnforcement('PAUSED', false);
     chrome.runtime.sendMessage({
       type: 'BG_SYNC_STATE',
       data: {
@@ -599,14 +613,19 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
-    if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
+    if (isCurrentPlatformAdPlaying()) return;
 
     const isGuestWithoutControl = !roomState.isHost && !roomState.allowGuestControl;
+    const isDeviatedFromSyncedTime = lastSyncedTime >= 0 && Math.abs(video.currentTime - lastSyncedTime) > 1.5;
+    if (isProgrammatic() && !(isGuestWithoutControl && isDeviatedFromSyncedTime)) return;
+
     if (isGuestWithoutControl) {
-      if (lastSyncedTime >= 0 && Math.abs(video.currentTime - lastSyncedTime) > 1.5) {
+      if (isDeviatedFromSyncedTime) {
         const hadUserInput = contentionDetector.hasRecentUserInteraction();
         syncContentionContext();
-        reportPlaybackContention(contentionDetector.recordObservedMediaFlip('SEEK', !hadUserInput));
+        const flipState = contentionDetector.recordObservedMediaFlip('SEEK', !hadUserInput);
+        const currentConflict = contentionDetector.getConflictState();
+        reportPlaybackContention(flipState || (currentConflict.reversalCount > 0 ? currentConflict : null));
         if (contentionDetector.shouldThrottleRollback()) {
           console.warn('[Syncine Contention] 偵測到控制權拉扯衝突，暫時節流被動進度回滾');
           return;

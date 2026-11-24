@@ -223,6 +223,7 @@ function resolvePlatformSupportLabel(cleanPlatform: string, isSupportedSite?: bo
 export function buildUnifiedDiagnosticReport(params: {
   roomState: RoomStateInfo | null;
   category?: ReportCategory;
+  mode?: 'DEFAULT' | 'CUSTOM_IP' | 'P2P';
   errorCode?: string;
   hostname?: string;
   platformId?: string;
@@ -235,12 +236,15 @@ export function buildUnifiedDiagnosticReport(params: {
   const { roomState } = params;
   const conflict = roomState?.playbackConflict;
   const contentionDetected = Boolean(conflict?.detected);
+  const requestedMode =
+    params.mode === 'P2P' || params.mode === 'DEFAULT' || params.mode === 'CUSTOM_IP' ? params.mode : undefined;
+  const mode = roomState?.mode || requestedMode || 'DEFAULT';
 
   const category = inferReportCategory({
     category: params.category,
     errorCode: params.errorCode,
     contentionDetected,
-    mode: roomState?.mode
+    mode
   });
 
   const explicitErrorCode = params.errorCode ? sanitizeLog(params.errorCode, 48) : '';
@@ -255,7 +259,6 @@ export function buildUnifiedDiagnosticReport(params: {
 
   const errorCode = explicitErrorCode || defaultCodeByCategory;
   const version = sanitizeLog(params.extensionVersion || getSafeExtensionVersion(), 24);
-  const mode = roomState?.mode || 'DEFAULT';
   const maskedRoom = roomState?.roomId ? maskIdentifier(roomState.roomId) : 'N/A';
   const nowIso = new Date().toISOString();
 
@@ -431,12 +434,7 @@ export function buildUnifiedDiagnosticReport(params: {
         }
         out.push('```');
       }
-      out.push('');
     }
-
-    out.push(
-      '> 🔒 隱私保護聲明：Syncine 採用零額外權限架構，絕不讀取頁面 Console、Cookie 或完整網址查詢參數；上述資料僅為本機脫敏之狀態機遙測。'
-    );
 
     return out;
   };

@@ -782,6 +782,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             payload?.category === 'P2P_CONNECTION'
               ? payload.category
               : undefined;
+          const requestedMode =
+            payload?.mode === 'P2P' || payload?.mode === 'DEFAULT' || payload?.mode === 'CUSTOM_IP'
+              ? payload.mode
+              : undefined;
           const requestedCode = typeof payload?.errorCode === 'string' ? payload.errorCode : undefined;
           const requestedHostname = typeof payload?.hostname === 'string' ? payload.hostname : undefined;
           const requestedPlatformId = typeof payload?.platformId === 'string' ? payload.platformId : undefined;
@@ -791,13 +795,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
           const needsP2POffscreen =
             requestedCategory === 'P2P_CONNECTION' ||
-            currentRoomState?.mode === 'P2P' ||
+            (currentRoomState?.mode || requestedMode) === 'P2P' ||
             (typeof requestedCode === 'string' && requestedCode.startsWith('ERR_P2P'));
 
           if (!needsP2POffscreen) {
             const report = buildUnifiedDiagnosticReport({
               roomState: currentRoomState,
               category: requestedCategory,
+              mode: requestedMode,
               errorCode: requestedCode,
               hostname: requestedHostname,
               platformId: requestedPlatformId,
@@ -817,6 +822,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
               const report = buildUnifiedDiagnosticReport({
                 roomState: currentRoomState,
                 category: requestedCategory,
+                mode: requestedMode,
                 errorCode: requestedCode,
                 hostname: requestedHostname,
                 platformId: requestedPlatformId,
@@ -831,6 +837,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
               const report = buildUnifiedDiagnosticReport({
                 roomState: currentRoomState,
                 category: requestedCategory,
+                mode: requestedMode,
                 errorCode: requestedCode,
                 hostname: requestedHostname,
                 platformId: requestedPlatformId,

@@ -80,7 +80,7 @@ export const zhTW = {
     default: {
       selectOption: '2. 預設中繼伺服器 (官方中繼)',
       serverStatusLabel: '官方伺服器狀態:',
-      serverOnline: '線上就緒 (Fly.io)',
+      serverOnline: '伺服器就緒 (正常)',
       serverOffline: '連線異常 (請檢查網路)',
       serverProbing: '連線探測中...',
       description: '連線至官方中繼伺服器，提供穩定開箱即用的房間同步服務，適用於任何網路環境。',
@@ -157,8 +157,8 @@ export const zhTW = {
     reportTruncatedToast: '報告較長，URL 已自動精簡；完整脫敏報告已複製至剪貼簿，可於 GitHub 按 Ctrl+V 貼上！',
     issueReporter: {
       modalTitle: '問題分類回報與診斷',
-      modalSubtitle: '自動整合本機零權限脫敏遙測，絕不收集完整網址、Cookie 與私密參數',
-      targetDomainLabel: '目標網域 (僅 Hostname):',
+      modalSubtitle: '回報管道：GitHub Issues（自動整合本機零權限脫敏遙測）',
+      targetDomainLabel: '回報管道：GitHub Issues',
       summaryLabel: '現象簡述 (選填，上限 200 字):',
       summaryPlaceholder: '例如：點擊下一集未自動跳轉、暫停後對方仍在播放...',
       submitGithubBtn: '前往 GitHub 開單 (並複製完整報告)',

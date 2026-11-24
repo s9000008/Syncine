@@ -147,6 +147,48 @@ async function runHeadlessUserPersonaTests() {
     await popupPageA.click('[data-testid="issue-report-close-btn"]');
     await new Promise((r) => setTimeout(r, 100));
 
+    // 驗證點擊底部「問題回報」依當前連線模式 (預設 P2P) 預選 P2P_CONNECTION，且輸入之「使用者簡述」100% 同步寫入 GitHub 回報網址與報告內容
+    await popupPageA.click('[data-testid="footer-feedback-btn"]');
+    await new Promise((r) => setTimeout(r, 150));
+    await popupPageA.type('[data-testid="issue-summary-input"]', '測試使用者簡述同步到GitHub回報內容999');
+    const summarySyncCheck = await popupPageA.evaluate(async () => {
+      const catP2p = document.querySelector('[data-testid="issue-cat-P2P_CONNECTION"]');
+      const p2pHighlighted = Boolean(catP2p && catP2p.className.includes('border-emerald-500'));
+      const input = document.querySelector('[data-testid="issue-summary-input"]');
+      const typedVal = input ? input.value : '';
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          {
+            type: 'GET_DIAGNOSTIC_REPORT',
+            payload: {
+              category: 'P2P_CONNECTION',
+              mode: 'P2P',
+              userSummary: typedVal
+            }
+          },
+          resolve
+        );
+      });
+      const md = res?.data?.markdownReport || '';
+      const ghUrl = res?.data?.githubIssueUrl || '';
+      const bodyParam = ghUrl ? new URL(ghUrl).searchParams.get('body') || '' : '';
+      return {
+        p2pHighlighted,
+        inMd: md.includes('測試使用者簡述同步到GitHub回報內容999'),
+        inGhBody: bodyParam.includes('測試使用者簡述同步到GitHub回報內容999'),
+        hasRemovedPrivacyFooter: md.includes('🔒 隱私保護聲明')
+      };
+    });
+    assert(
+      summarySyncCheck.p2pHighlighted &&
+        summarySyncCheck.inMd &&
+        summarySyncCheck.inGhBody &&
+        !summarySyncCheck.hasRemovedPrivacyFooter,
+      '[Granular Issue Report E2E] 底部「問題回報」依選用模式預選 P2P_CONNECTION，且輸入之「使用者簡述」100% 同步寫入 GitHub 回報 body 與剪貼簿報告'
+    );
+    await popupPageA.click('[data-testid="issue-report-close-btn"]');
+    await new Promise((r) => setTimeout(r, 100));
+
     const eggResult = await popupPageA.evaluate(async () => {
       const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.0'));
       if (!verSpan) return { success: false };

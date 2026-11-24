@@ -81,7 +81,7 @@ export const jaJP: TranslationSchema = {
     default: {
       selectOption: '2. 公式リレーサーバー (デフォルト)',
       serverStatusLabel: '公式サーバー状態:',
-      serverOnline: 'オンライン (Fly.io)',
+      serverOnline: 'サーバー正常 (オンライン)',
       serverOffline: 'オフライン (通信確認)',
       serverProbing: '確認中...',
       description: '公式リレーサーバー経由で、あらゆる通信環境で安定した動画同期を提供します。',
@@ -158,8 +158,8 @@ export const jaJP: TranslationSchema = {
     reportTruncatedToast: 'URL文字数制限のため要約されました。完全なレポートはクリップボードにコピー済みです（GitHubでCtrl+Vで貼付可）！',
     issueReporter: {
       modalTitle: 'カテゴリ別不具合報告・診断',
-      modalSubtitle: '最小権限の匿名化テレメトリを自動添付（完全なURLやCookie・トークンは一切収集しません）',
-      targetDomainLabel: '対象ドメイン (Hostname のみ):',
+      modalSubtitle: '報告チャネル：GitHub Issues（最小権限の匿名化テレメトリを自動添付）',
+      targetDomainLabel: '報告チャネル：GitHub Issues',
       summaryLabel: '現象の概要 (任意・最大200文字):',
       summaryPlaceholder: '例：次のエピソードへ自動遷移しない、一時停止が同期されない...',
       submitGithubBtn: 'GitHub Issue を作成 (完全版をコピー)',

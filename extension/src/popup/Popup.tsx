@@ -27,6 +27,8 @@ import { ContentionAlertBanner } from './components/ContentionAlertBanner';
 import { ConnectionModeCard } from './components/ConnectionModeCard';
 import { ActiveRoomPanel } from './components/ActiveRoomPanel';
 import { IssueReportModal } from './components/IssueReportModal';
+import { buildUnifiedDiagnosticReport } from '../background/modules/diagnostics';
+import { sanitizeLog } from '../utils/sanitize';
 
 export default function Popup() {
   const { t, translateReturnCode, language } = useTranslation();
@@ -51,7 +53,8 @@ export default function Popup() {
   const [diagnosticToast, setDiagnosticToast] = useState<boolean>(false);
   const [diagnosticTruncated, setDiagnosticTruncated] = useState<boolean>(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState<boolean>(false);
-  const [reportModalCategory, setReportModalCategory] = useState<ReportCategory>('PLATFORM_COMPAT');
+  const [reportModalCategory, setReportModalCategory] = useState<ReportCategory>('P2P_CONNECTION');
+  const [reportUserSummary, setReportUserSummary] = useState<string>('');
   const [modalToast, setModalToast] = useState<{ visible: boolean; truncated: boolean }>({
     visible: false,
     truncated: false
@@ -457,94 +460,54 @@ export default function Popup() {
       reqObj.errorCode ||
       lastErrorCode ||
       (roomState?.playbackConflict?.detected ? 'ERR_PLAYBACK_CONTENTION' : undefined);
+    const activeMode: ConnectionMode = reqObj.mode || roomState?.mode || connectionMode || 'P2P';
     const pureHost = reqObj.hostname || getPureActiveHostname();
     const detectedPlatformId = reqObj.platformId || currentPlatform?.id || (isTargetSite ? 'universal' : 'unknown');
+    const effectiveSummary =
+      typeof reqObj.userSummary === 'string' ? reqObj.userSummary.trim() : reportUserSummary.trim();
+    const sanitizedSummary = effectiveSummary ? sanitizeLog(effectiveSummary, 200) : '';
     const inferredCat = inferCategoryByCode(effectiveCode, reqObj.category);
+
+    const buildLocalGuaranteedReport = (): UnifiedDiagnosticReport => {
+      return buildUnifiedDiagnosticReport({
+        roomState: roomState ? { ...roomState, mode: roomState.mode || activeMode } : null,
+        category: inferredCat,
+        mode: activeMode,
+        errorCode: effectiveCode,
+        hostname: pureHost,
+        platformId: detectedPlatformId,
+        isSupportedSite: typeof reqObj.isSupportedSite === 'boolean' ? reqObj.isSupportedSite : isTargetSite,
+        userSummary: sanitizedSummary,
+        extensionVersion: getVersion().replace(/^v/i, '')
+      });
+    };
 
     safeSendMessage(
       {
         type: 'GET_DIAGNOSTIC_REPORT',
         payload: {
-          category: reqObj.category,
+          category: inferredCat,
+          mode: activeMode,
           errorCode: effectiveCode,
           hostname: pureHost,
           platformId: detectedPlatformId,
           isSupportedSite: typeof reqObj.isSupportedSite === 'boolean' ? reqObj.isSupportedSite : isTargetSite,
-          userSummary: reqObj.userSummary
+          userSummary: sanitizedSummary
         }
       },
       (res) => {
         if (res?.success && res.data) {
-          callback(res.data);
+          const remoteReport = res.data as UnifiedDiagnosticReport;
+          const missingSummary =
+            Boolean(sanitizedSummary) && !String(remoteReport.markdownReport || '').includes(sanitizedSummary);
+          const mismatchedCategory = remoteReport.category !== inferredCat;
+          if (missingSummary || mismatchedCategory) {
+            callback(buildLocalGuaranteedReport());
+            return;
+          }
+          callback(remoteReport);
         } else {
-          const fallbackCode = effectiveCode || 'ERR_UNKNOWN';
-          const fallbackDetail = reqObj.userSummary || errorMessage || translateReturnCode(fallbackCode);
-          const conflictLine = roomState?.playbackConflict?.detected
-            ? `- **Playback Contention**: ${roomState.playbackConflict.hostname} (${roomState.playbackConflict.reversalCount} reversals)`
-            : null;
-          const fallbackReport = [
-            '### 📌 問題分類與現象描述',
-            `- **回報類別**: \`${inferredCat}\``,
-            `- **使用者簡述**: ${fallbackDetail}`,
-            '- **重現步驟**:',
-            '  1. 開啟目標影片分頁並啟動 Syncine',
-            '  2. 建立或加入同步觀影房間',
-            '  3. 觸發異常之具體操作：',
-            '- **預期與實際現象**:',
-            '  - 預期現象：正常連線並即時同步播放狀態',
-            '  - 實際現象：(請於此補充實際看到之畫面或錯誤現象)',
-            '',
-            '### 🧩 執行環境與系統摘要',
-            `- **${t.roomUi.diagnosticVersionLabel}**: Syncine ${getVersion()} (Chrome MV3)`,
-            `- **${t.roomUi.diagnosticModeLabel}**: ${connectionMode}`,
-            `- **${t.roomUi.diagnosticErrorCodeLabel}**: ${fallbackCode}`,
-            `- **${t.roomUi.diagnosticTimestampLabel}**: ${new Date().toISOString()}`,
-            '',
-            '### 🔍 分類專屬診斷遙測',
-            ...(inferredCat === 'PLATFORM_COMPAT'
-              ? [
-                  `- **目標網域 (僅 Hostname)**: ${pureHost}`,
-                  `- **平台識別碼 (platformId)**: ${detectedPlatformId}`,
-                  ...(conflictLine ? [conflictLine] : [])
-                ]
-              : inferredCat === 'P2P_CONNECTION'
-              ? [
-                  `- **P2P 連線狀態 (P2PStatus)**: ${roomState?.p2pStatus || 'DISCONNECTED'}`,
-                  `- **房間連線狀態**: ${roomState?.connectionStatus || 'DISCONNECTED'}`
-                ]
-              : [
-                  `- **房間成員狀態**: 成員數 ${roomState?.connectedPeerCount || 1} 人 | 連線狀態 ${roomState?.connectionStatus || 'IDLE'}`,
-                  `- **目前同步網域 (僅 Hostname)**: ${pureHost} (${detectedPlatformId})`
-                ]),
-            '',
-            `> 💡 ${t.roomUi.diagnosticDetailPrefix}: ${fallbackDetail}`
-          ].join('\n');
-          const repoBase = 'https://github.com/s9000008/Syncine/issues/new';
-          const title =
-            inferredCat === 'PLATFORM_COMPAT'
-              ? `[Platform Compat] ${pureHost !== 'unknown' ? pureHost : 'video-site'} - ${reqObj.errorCode ? fallbackCode : '平台適配問題'}`
-              : inferredCat === 'P2P_CONNECTION'
-              ? `[P2P Connection] ${fallbackCode} 連線異常回報`
-              : `[Sync Behavior] [${connectionMode}] ${reqObj.errorCode ? fallbackCode : '同步行為異常'}`;
-          const labels =
-            inferredCat === 'PLATFORM_COMPAT'
-              ? 'bug,compatibility'
-              : inferredCat === 'P2P_CONNECTION'
-              ? 'bug,p2p'
-              : 'bug,sync';
-          const query = new URLSearchParams({
-            title,
-            labels,
-            body: fallbackReport
-          });
-          callback({
-            category: inferredCat,
-            markdownReport: fallbackReport,
-            githubIssueUrl: `${repoBase}?${query.toString()}`,
-            errorCode: fallbackCode,
-            contentionDetected: Boolean(roomState?.playbackConflict?.detected),
-            truncated: false
-          });
+          callback(buildLocalGuaranteedReport());
         }
       }
     );
@@ -607,18 +570,21 @@ export default function Popup() {
     );
   };
 
-  const handleOpenIssueReporter = (preferredCategory?: ReportCategory) => {
-    if (preferredCategory) {
-      setReportModalCategory(preferredCategory);
-    } else if (roomState?.playbackConflict?.detected) {
-      setReportModalCategory('PLATFORM_COMPAT');
-    } else if (roomState?.connectionStatus === 'RECONNECTING' || roomState?.connectionStatus === 'DISCONNECTED') {
-      setReportModalCategory('P2P_CONNECTION');
-    } else if (roomState) {
-      setReportModalCategory('SYNC_BEHAVIOR');
-    } else {
-      setReportModalCategory('PLATFORM_COMPAT');
+  const resolveDefaultCategoryByMode = (): ReportCategory => {
+    if (roomState?.playbackConflict?.detected) return 'PLATFORM_COMPAT';
+    if (lastErrorCode) return inferCategoryByCode(lastErrorCode);
+    const activeMode = roomState?.mode || connectionMode;
+    if (roomState && roomState.connectionStatus === 'CONNECTED' && !roomState.guestAwaitingApproval) {
+      return 'SYNC_BEHAVIOR';
     }
+    if (activeMode === 'P2P' || activeMode === 'DEFAULT' || activeMode === 'CUSTOM_IP') {
+      return 'P2P_CONNECTION';
+    }
+    return 'SYNC_BEHAVIOR';
+  };
+
+  const handleOpenIssueReporter = (preferredCategory?: ReportCategory) => {
+    setReportModalCategory(preferredCategory || resolveDefaultCategoryByMode());
     setIsReportModalOpen(true);
   };
 
@@ -775,10 +741,10 @@ export default function Popup() {
 
         <IssueReportModal
           isOpen={isReportModalOpen}
-          initialCategory={reportModalCategory}
-          hostname={getPureActiveHostname()}
-          platformId={currentPlatform?.id || (isTargetSite ? 'universal' : 'unknown')}
-          isSupportedSite={isTargetSite}
+          selectedCategory={reportModalCategory}
+          onSelectCategory={setReportModalCategory}
+          userSummary={reportUserSummary}
+          onChangeUserSummary={setReportUserSummary}
           onClose={() => setIsReportModalOpen(false)}
           onSubmitToGitHub={handleSubmitModalToGitHub}
           onCopyReportOnly={handleCopyModalReportOnly}
@@ -857,7 +823,10 @@ export default function Popup() {
         )}
       </div>
 
-      <div className="mt-4 pt-2.5 border-t border-slate-800/80 text-center text-[10px] text-slate-500 flex items-center justify-between gap-2">
+      <div
+        data-store-url={CHROME_STORE_URL}
+        className="mt-4 pt-2.5 border-t border-slate-800/80 text-center text-[10px] text-slate-500 flex items-center justify-between gap-2"
+      >
         <div className="flex items-center gap-2 min-w-0">
           <button
             data-testid="footer-feedback-btn"
@@ -868,14 +837,6 @@ export default function Popup() {
             <MessageSquarePlus className="w-3 h-3 text-slate-400" />
             <span>{t.roomUi.footerFeedbackBtn}</span>
           </button>
-
-          <span
-            className="cursor-pointer hover:text-slate-300 transition truncate text-[10px] text-slate-500"
-            title={t.tabStatus.supportedTooltip}
-            onClick={() => chrome.tabs?.create?.({ url: CHROME_STORE_URL })}
-          >
-            {t.app.engineLabel}
-          </span>
         </div>
 
         <span className="font-mono text-emerald-400 font-semibold text-[10px] flex-shrink-0">

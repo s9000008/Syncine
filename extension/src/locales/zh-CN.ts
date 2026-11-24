@@ -81,7 +81,7 @@ export const zhCN: TranslationSchema = {
     default: {
       selectOption: '2. 默认中继服务器 (官方中继)',
       serverStatusLabel: '官方服务器状态:',
-      serverOnline: '在线就绪 (Fly.io)',
+      serverOnline: '服务器就绪 (正常)',
       serverOffline: '连接异常 (请检查网络)',
       serverProbing: '连接探测中...',
       description: '连接至官方中继服务器，提供稳定开箱即用的房间同步服务，适用于任何网络环境。',
@@ -158,8 +158,8 @@ export const zhCN: TranslationSchema = {
     reportTruncatedToast: '报告较长，URL 已自动精简；完整脱敏报告已复制至剪贴板，可在 GitHub 按 Ctrl+V 粘贴！',
     issueReporter: {
       modalTitle: '问题分类反馈与诊断',
-      modalSubtitle: '自动整合本机零权限脱敏遥测，绝不收集完整网址、Cookie 与私密参数',
-      targetDomainLabel: '目标域名 (仅 Hostname):',
+      modalSubtitle: '反馈渠道：GitHub Issues（自动整合本机零权限脱敏遥测）',
+      targetDomainLabel: '反馈渠道：GitHub Issues',
       summaryLabel: '现象简述 (选填，上限 200 字):',
       summaryPlaceholder: '例如：点击下一集未自动跳转、暂停后对方仍在播放...',
       submitGithubBtn: '前往 GitHub 提单 (并复制完整报告)',

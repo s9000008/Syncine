@@ -264,6 +264,7 @@ export type ReportCategory = 'PLATFORM_COMPAT' | 'SYNC_BEHAVIOR' | 'P2P_CONNECTI
 
 export interface DiagnosticReportRequestPayload {
   category?: ReportCategory; // 未指定時由 Background 依 errorCode 自動推斷
+  mode?: ConnectionMode;     // 目前選用之連線模式 (P2P / DEFAULT / CUSTOM_IP)
   errorCode?: string;
   hostname?: string;         // 僅限純網域 (不含 path/query/hash)
   platformId?: string;
