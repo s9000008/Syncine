@@ -86,15 +86,9 @@ export function ensureSessionHydrated(options?: HydrateOptions): Promise<void> {
           console.log('[Background] 還原前次本機暫存工作階段:', sanitizeLog(saved.roomId));
 
           if (saved.mode === 'P2P') {
-            // P2P 連線依賴 Offscreen WebRTC Peer 實例，SW 重啟後無法隱式續傳連線，需標記斷線並清除過期審核態
-            currentRoomState = {
-              ...saved,
-              connectionStatus: 'DISCONNECTED',
-              p2pStatus: 'DISCONNECTED',
-              guestAwaitingApproval: false,
-              pendingJoinRequests: []
-            };
-            persistRoomSession(currentRoomState);
+            // P2P 連線依賴 Offscreen WebRTC Peer 實例，SW 重啟或斷線後無法隱式續傳連線，直接清除退出房間避免房主誤以為仍在開房狀態
+            currentRoomState = null;
+            persistRoomSession(null);
           } else {
             currentRoomState = {
               ...saved,

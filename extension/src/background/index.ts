@@ -700,7 +700,15 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       case 'GET_ROOM_STATE': {
         const tabUrl = sender.tab?.url;
         hydrateBackgroundSession().then(() => {
-          const roomState = getRoomState();
+          let roomState = getRoomState();
+          if (
+            roomState &&
+            roomState.mode === 'P2P' &&
+            (roomState.p2pStatus === 'DISCONNECTED' || roomState.connectionStatus === 'DISCONNECTED')
+          ) {
+            clearBadgeAndResetSession(true);
+            roomState = null;
+          }
           sendResponse({
             roomState,
             userId: getUserId(),
@@ -882,11 +890,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
       case 'CS_ROOM_STATE_CHANGED': {
         if (payload === null) {
-          clearBadgeAndResetSession(false);
-          broadcastToVideoTabs({
-            type: 'CS_ROOM_STATE_CHANGED',
-            payload: null
-          });
+          clearBadgeAndResetSession(true);
         } else if (payload) {
           const nextState: RoomStateInfo = {
             ...(getRoomState() || ({} as RoomStateInfo)),
@@ -906,6 +910,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       case 'OFFSCREEN_P2P_STATUS': {
         const currentRoomState = getRoomState();
         if (currentRoomState) {
+          if (currentRoomState.mode === 'P2P' && payload?.status === 'DISCONNECTED') {
+            recordDiagnosticEvent('SESSION', 'P2P_DISCONNECTED_AUTO_LEAVE', `roomId=${currentRoomState.roomId}`);
+            clearBadgeAndResetSession(true);
+            break;
+          }
           currentRoomState.p2pStatus = payload.status;
           currentRoomState.connectedPeerCount = payload.peerCount;
           persistRoomSession(currentRoomState);

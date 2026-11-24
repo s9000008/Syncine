@@ -136,6 +136,10 @@ export class PeerJSWebRTCManager {
     if (this.heartbeat30sTimer) clearInterval(this.heartbeat30sTimer);
     this.heartbeat30sTimer = setInterval(() => {
       if (this.role === 'HOST') {
+        if (!this.peer || (this.peer as any).destroyed || (this.peer as any).disconnected) {
+          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '30s 巡檢偵測到房主 P2P 已斷線，自動退出房間');
+          return;
+        }
         // 1. 探測並剔除已關閉的非活躍連線
         this.activeConnections.forEach((conn, peerId) => {
           if (!conn.open) {
@@ -239,7 +243,7 @@ export class PeerJSWebRTCManager {
   // ----------------------------------------------------
   public createRoom(userId: string, idRetryCount: number = 0): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
-      this.close();
+      this.close(false);
       this.userId = userId;
       this.role = 'HOST';
       this.lastRole = 'HOST';
@@ -254,12 +258,28 @@ export class PeerJSWebRTCManager {
       const peerId = `syncine-${roomId}`;
       const peer = new Peer(peerId, PEER_CONFIG);
       this.peer = peer;
+      let isHostRoomOpened = false;
 
       peer.on('open', (id) => {
+        isHostRoomOpened = true;
         console.log(`[Syncine P2P Host] 🎉 房間建立成功！房間代碼: ${roomId} (PeerID: ${id})`);
         this.logger.record('SIGNALING', '信令註冊就緒', 'INFO', { peerId: id });
         this.updateStatus('CONNECTED');
         resolve({ roomId });
+      });
+
+      peer.on('disconnected', () => {
+        if (isHostRoomOpened && this.peer === peer) {
+          console.warn('[Syncine P2P Host] P2P 信令連線已斷開，自動關閉並退出房間');
+          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '房主 P2P 信令連線中斷，已自動退出房間');
+        }
+      });
+
+      peer.on('close', () => {
+        if (isHostRoomOpened && this.peer === peer) {
+          console.warn('[Syncine P2P Host] P2P 節點已關閉，自動退出房間');
+          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '房主 P2P 節點已關閉，已自動退出房間');
+        }
       });
 
       peer.on('connection', (conn: DataConnection) => {
@@ -320,8 +340,10 @@ export class PeerJSWebRTCManager {
       peer.on('error', (err) => {
         console.error('[Syncine P2P Host] 信令伺服器錯誤:', err);
         this.logger.record('ERROR', `信令錯誤 (${err.type || 'unknown'})`, 'ERROR', { type: err.type, error: err.message });
-        if (err.type === 'unavailable-id' && idRetryCount < 5) {
+        if (!isHostRoomOpened && err.type === 'unavailable-id' && idRetryCount < 5) {
           this.createRoom(userId, idRetryCount + 1).then(resolve).catch(reject);
+        } else if (isHostRoomOpened && this.peer === peer) {
+          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', `房主 P2P 連線異常 (${err.type || 'unknown'})`);
         } else {
           reject(new Error(err.message || 'ERR_P2P_SIGNAL_FAILED'));
         }
@@ -451,7 +473,7 @@ export class PeerJSWebRTCManager {
   // ----------------------------------------------------
   public joinRoom(roomId: string, userId: string, retryCount: number = 0): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
-      this.close();
+      this.close(false);
       this.userId = userId;
       this.role = 'GUEST';
       this.lastRole = 'GUEST';
@@ -620,7 +642,11 @@ export class PeerJSWebRTCManager {
         conn.on('close', () => {
           console.log('[Syncine P2P Guest] 與房主的連線已斷開');
           if (this.guestPollTimer) clearInterval(this.guestPollTimer);
-          this.updateStatus('DISCONNECTED');
+          if (this.guestConnection === conn) {
+            this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '與房主的 P2P 連線已中斷');
+          } else {
+            this.updateStatus('DISCONNECTED');
+          }
         });
 
         conn.on('error', (err) => {
@@ -678,10 +704,29 @@ export class PeerJSWebRTCManager {
     });
   }
 
+  private handleUnexpectedDisconnect(errorCode: string = 'ERR_P2P_CONNECTION_LOST', reason: string = 'P2P 連線中斷') {
+    this.logger.record('DISCONNECTED', reason, 'WARN', { errorCode });
+    this.close();
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime
+        .sendMessage({
+          type: 'CS_ROOM_STATE_CHANGED',
+          payload: null
+        } as ExtensionMessage)
+        .catch(() => {});
+      chrome.runtime
+        .sendMessage({
+          type: 'CS_CONNECTION_STATUS_CHANGED',
+          payload: { error: errorCode, code: errorCode }
+        } as ExtensionMessage)
+        .catch(() => {});
+    }
+  }
+
   // ----------------------------------------------------
   // 5. 關閉與釋放資源
   // ----------------------------------------------------
-  public close() {
+  public close(emitStatus: boolean = true) {
     if (this.guestPollTimer) {
       clearInterval(this.guestPollTimer);
       this.guestPollTimer = undefined;
@@ -721,8 +766,11 @@ export class PeerJSWebRTCManager {
     this.role = null;
     this.roomId = '';
     this.guestKnownMemberCount = 2;
-    this.updateStatus('DISCONNECTED');
-    this.notifyJoinRequestsChanged();
+    this.status = 'DISCONNECTED';
+    if (emitStatus) {
+      this.updateStatus('DISCONNECTED');
+      this.notifyJoinRequestsChanged();
+    }
   }
 }
 
