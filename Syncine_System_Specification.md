@@ -1,4 +1,4 @@
-# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.11.0)
+# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.11.1)
 
 > **環境與用途說明**：本文件專為 **Google Antigravity** 及 AI 開發助理設計。內含三模彈性連線架構（預設官方中繼 / 自架 IP 模式 / WebRTC P2P 直連）、核心同步演算法、MV3 Offscreen 載體、保活防禦、邊界條件、WebSocket 通訊協定（Type Definitions）以及未來預期功能規劃。請嚴格依據此規格書進行前後端程式碼生成與維護。
 
@@ -418,8 +418,9 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 1. **Port 長連接保活**：當任何支援的影片網頁開啟且套件啟用時，Content Script 必須與 Background Script 建立 `chrome.runtime.connect({ name: "syncine-keepalive" })` 通道。只要此通道維持開啟狀態，Service Worker 就不會進入休眠。
 2. **合規 Alarm 喚醒備援**：Background Script 僅於**活躍房間連線期間**註冊 `chrome.alarms`（週期 `periodInMinutes: 0.5`，符合 MV3 最小 0.5 分鐘規範），離開房間或連線結束後立即 `chrome.alarms.clear()`；觸發時執行本機連線狀態健康巡檢與重連補償（依賴 Socket.IO 內建 Engine.IO ping/pong，不向後端發送無接收端之冗餘自訂事件）。
 3. **SW 喚醒非同步 Hydration 防競爭與全狀態持久化**：
-   - Service Worker 啟動時透過單例 `ensureSessionHydrated()` Promise 讀取 `chrome.storage.local` 還原房間狀態；所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）必須先 `await ensureSessionHydrated()`，且所有房內狀態異動（含權限切換與 P2P 連線狀態切換）均須呼叫 `persistRoomSession()` 持久化。
-   - 若還原之工作階段為 `P2P` 模式，SW 喚醒後應自動重啟 Offscreen 連線復原程序而非停留在未觸發重連的 `RECONNECTING` 狀態。
+   - Service Worker 啟動時透過單例 `ensureSessionHydrated()` Promise 讀取 `chrome.storage.local` 還原房間狀態；所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_NAVIGATE_TO_ROOM_VIDEO`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）必須先 `await ensureSessionHydrated()`，且所有房內狀態異動（含權限切換與 P2P 連線狀態切換）均須呼叫 `persistRoomSession()` 持久化。
+   - **中繼模式喚醒自動核銷過期房間**：當 Service Worker 喚醒還原中繼工作階段（`connectionStatus === 'RECONNECTING'`）並建立 Socket 連線時，**首次 `connect` 事件即必須主動發送 `JOIN_ROOM`（`isReconnecting: true`）核驗房間存活**（不可僅依 `connectCount > 1` 判斷）。當收到伺服器回傳 `ERR_ROOM_NOT_FOUND` 或 `ERR_ROOM_CLOSED`（包含 `GET_ROOM_MEMBER_COUNT` 查無房間時主動回傳之 `ERR_ROOM_NOT_FOUND`），客戶端必須立即清空 `roomState` 與 `chrome.storage.local`、停止 `syncKeepAliveAlarm(false)`、清除 `memberCountSyncTimer` 並主動斷開無效 Socket，避免殘留殭屍房間面板。
+   - 若還原之工作階段為 `P2P` 模式且底層 Peer 連線已隨休眠或斷網失效，應立即清理本地房間狀態並回到初始開房／入房畫面，避免房主誤以為仍在開房狀態。
 
 ---
 
@@ -453,7 +454,7 @@ Content Script 採模組化 `VideoPlatformAdapter` 架構（`extension/src/conte
 | 平台 | 清單/選集容器能力偵測選擇器 | 下一部 / 下一集按鈕選擇器 |
 | :--- | :--- | :--- |
 | **YouTube** | `ytd-playlist-panel-renderer, #playlist, .ytd-playlist-panel-renderer, #playlist-items` | `.ytp-next-button, .ytp-prev-button, ytd-playlist-panel-video-renderer, .ytp-autonav-endscreen-upnext-button` |
-| **Bilibili** | `#multi_page, .cur-list, .ep-list-wrapper, .section-ep-wrapper` | `.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .part-item` |
+| **Bilibili** | `#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list`（含 `/bangumi/play/`、`/list/`、`p=` 路由） | `.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .part-item, .video-pod__item, .pod-item, .video-sections-item` |
 | **Niconico** | `[class*="Playlist"], [class*="Series"], [data-anchor-area="playlist"]` | `[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="次の動画"], [class*="Series"] a, [class*="Playlist"] a` |
 | **CATCHPLAY+** | `.episode-list, [class*="episode" i], [data-testid*="episode"]` | `.episode-item, .next-episode, [class*="episode" i], [aria-label*="Next" i], [aria-label*="下一集"]` |
 | **Netflix** | `[data-uia="control-episodes"], [data-uia*="postplay"]` | `[data-uia="control-next"], [data-uia*="next-episode"], .button-nfVideos-next, [data-uia="next-episode-seamless-button"]` |
@@ -527,6 +528,7 @@ export interface CreateRoomReq {
   mode: ConnectionMode;
   allowUniversal?: boolean;
   language?: string; // 選填，長度 <= 10，僅供伺服器運行日誌統計，不廣播給其他成員
+  allowGuestControl?: boolean; // 選填，建房時預設是否允許觀眾控制播放/暫停
 }
 
 // 2. 建立房間成功 (Server -> Client) — 前端依 mode / serverUrl 組裝分享碼
@@ -663,6 +665,12 @@ export interface UnifiedDiagnosticReport {
    - **全域停用 `all_frames` 與 `match_about_blank`（具跨網域播放器單一特例）**：主 Content Script 一律設定 `all_frames: false` 僅注入頂層視窗，避免注入廣告或沙盒 iframe 觸發 `Unsafe attempt to load URL`；僅針對跨網域嵌入式播放器 `https://static.crunchyroll.com/*` 設定顯式特例 `all_frames: true`（由 `isAllowedPlayerFrame()` 嚴格限定來源）。
    - **Page Lifecycle API (bfcache)**：監聽 `pagehide` 與 `pageshow` 事件。在分頁進入快退快進快取（bfcache）時主動中斷長連接 Port，喚醒時自動重連並恢復房間最新狀態。
    - **主動捕捉 `chrome.runtime.lastError`**：於 `port.onDisconnect` 與後端訊息回呼中顯式存取 `lastError`，消除瀏覽器未捕捉異常警示。
+
+8. **中繼工作階段一致性與房內觀影互動體驗優化 (Relay Session Consistency & Watch UX Optimization - v2.11.1)**：
+   - **伺服器端同房同用戶唯一連線去重**：任何成員（房主與觀眾皆適用）以相同 `userId` 重新加入同一房間時，伺服器主動移除 `room.members` 與 `socketToRoom` 中殘留之舊 `socketId` 並令舊 Socket `leave(room.roomId)`，杜絕斷線重連瞬間房內人數虛增。
+   - **「強制同步當前分頁」有效性檢查、視覺回饋與防連點**：Popup 檢查房主目前分頁是否為有效支援影片播放頁（非支援頁、平台瀏覽首頁或系統頁時停用按鈕並顯示引導提示）；點擊觸發 `BG_REDIRECT_ROOM` 成功後，按鈕即時切換為「`同步中 → ✓ 已同步至房間（附純網域/集數摘要）`」並實施 **2 秒防連點冷卻**。
+   - **房間目標影片狀態顯示與觀眾「一鍵前往房主影片」**：於 `ActiveRoomPanel` 顯示房間目前鎖定目標影片摘要（僅顯示脫敏平台／網域與集數關鍵識別碼，不含查詢 Token；若 `currentUrl` 為空則提示「等待房主開啟影片分頁」）。當觀眾目前分頁與 `roomState.currentUrl` 不一致（比對 `getVideoIdentifier`）時，顯示「前往房主目前的影片」按鈕，點擊發送 `BG_NAVIGATE_TO_ROOM_VIDEO`，於 Background 通過 `isUrlAllowed` 驗證後執行本地分頁 `verifyAndRedirect`（**僅導航觀眾本機分頁，絕不向全房廣播 `REDIRECT_ROOM`**）。
+   - **記憶「建房預設允許觀眾控制」個人偏好**：於建房面板提供核取方塊並持久化於 `chrome.storage.local`（`syncine_default_allow_guest_control`，預設 `false`）。建房時無論 P2P 或中繼模式均自動套用該權限初始值；若舊版中繼伺服器於 `CREATE_ROOM_SUCCESS` 回傳 `allowGuestControl: false` 而使用者偏好為 `true`，客戶端自動補發 `TOGGLE_PERMISSION` 確保向下相容。
 
 ---
 

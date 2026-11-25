@@ -213,7 +213,8 @@ io.on('connection', (socket: Socket) => {
       cleanUrl,
       isSelfHosted ?? false,
       mode ?? 'DEFAULT',
-      sanitizedLang
+      sanitizedLang,
+      Boolean((payload?.data as any)?.allowGuestControl)
     );
 
     socket.join(room.roomId);
@@ -260,6 +261,11 @@ io.on('connection', (socket: Socket) => {
     }
 
     const room = result.room;
+    if (result.evictedSocketIds && result.evictedSocketIds.length > 0) {
+      for (const oldSocketId of result.evictedSocketIds) {
+        io.sockets.sockets.get(oldSocketId)?.leave(room.roomId);
+      }
+    }
     socket.join(room.roomId);
 
     socket.emit('JOIN_ROOM_SUCCESS', {
@@ -303,6 +309,8 @@ io.on('connection', (socket: Socket) => {
     const room = roomManager.getRoom(roomId);
     if (room) {
       socket.emit('MEMBER_COUNT_UPDATED', { count: room.members.size });
+    } else {
+      socket.emit('ERROR', { code: 'ERR_ROOM_NOT_FOUND', message: 'ERR_ROOM_NOT_FOUND' });
     }
   });
 

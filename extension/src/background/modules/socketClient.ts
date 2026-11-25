@@ -3,6 +3,7 @@ import { getCanonicalVideoUrl, validateSyncData } from '../../types/protocol';
 import { sanitizeLog } from '../../utils/sanitize';
 import { getRoomState, getUserId, persistRoomSession, setRoomState } from './session';
 import { broadcastRoomState, broadcastToVideoTabs, isUrlAllowed, verifyAndRedirect } from './redirector';
+import { syncKeepAliveAlarm } from './keepAlive';
 
 let socket: Socket | null = null;
 let memberCountSyncTimer: ReturnType<typeof setInterval> | null = null;
@@ -83,13 +84,18 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
 
       const currentRoomState = getRoomState();
       if (currentRoomState) {
+        const shouldRejoinRoom =
+          (connectCount > 1 || currentRoomState.connectionStatus === 'RECONNECTING') &&
+          Boolean(currentRoomState.roomId) &&
+          currentRoomState.mode !== 'P2P';
+
         currentRoomState.connectionStatus = 'CONNECTED';
         persistRoomSession(currentRoomState);
 
-        // 若為斷線後的重新連線，自動發送 JOIN_ROOM 進行房間狀態回魂
-        if (connectCount > 1 && currentRoomState.roomId && currentRoomState.mode !== 'P2P') {
+        // 若為斷線後的重新連線或 Service Worker 喚醒還原工作階段，主動發送 JOIN_ROOM 進行房間狀態回魂與存活核驗
+        if (shouldRejoinRoom) {
           console.log(
-            `[Background Reconnect] 網路連線已恢復 (ID: ${newSocket.id})，自動發送 JOIN_ROOM 回魂加入房間: ${sanitizeLog(currentRoomState.roomId)}`
+            `[Background Reconnect] 網路連線已恢復或工作階段喚醒 (ID: ${newSocket.id})，自動發送 JOIN_ROOM 回魂加入房間: ${sanitizeLog(currentRoomState.roomId)}`
           );
           newSocket.emit('JOIN_ROOM', {
             event: 'JOIN_ROOM',
@@ -267,10 +273,12 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
           msg.includes('房間已關閉')) &&
         currentRoomState
       ) {
-        console.warn(`[Background] 房間 ${sanitizeLog(currentRoomState.roomId)} 已過期銷毀，自動重置房間狀態`);
+        console.warn(`[Background] 房間 ${sanitizeLog(currentRoomState.roomId)} 已過期銷毀，自動重置房間狀態並斷開無效連線`);
         setRoomState(null);
         persistRoomSession(null);
+        syncKeepAliveAlarm(false);
         broadcastRoomState(null);
+        disconnectSocket(false);
       }
     });
 

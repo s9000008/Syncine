@@ -48,11 +48,14 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     id: 'bilibili',
     hostnames: ['bilibili.com'],
     videoSelector: '.bpx-player-video-wrap video, .bilibili-player-video video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/bangumi/play/') || loc.search.includes('p='),
+    playlistPathOrSearchCheck: (loc) => {
+      const p = loc.pathname.toLowerCase();
+      return p.includes('/bangumi/play/') || p.includes('/list/') || loc.search.includes('p=');
+    },
     playlistDomSelector:
-      '#multi_page, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .bpx-player-ctrl-btn-next, .squirtle-video-next',
+      '#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list, .bpx-player-ctrl-btn-next, .squirtle-video-next',
     playlistClickSelector:
-      '.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .section-ep-wrapper li, #multi_page .cur-list li, .part-item',
+      '.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .section-ep-wrapper li, #multi_page .cur-list li, .part-item, .video-pod__item, .pod-item, .video-sections-item',
     playlistClickLabel: 'Bilibili Episode/Part Click'
   }),
   createSelectorAdapter({

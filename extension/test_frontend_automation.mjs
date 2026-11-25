@@ -1388,6 +1388,40 @@ assert(
   'Popup 與 Background 完整串接 v2.11.0 分類化問題回報契約 (DiagnosticReportRequestPayload)'
 );
 
+// 4. v2.11.1 中繼工作階段與觀影體驗優化 (P0-1, P0-2, P1-1, P1-2, P2-1) 驗證
+assert(
+  bgSrc.includes("connectCount > 1 || currentRoomState.connectionStatus === 'RECONNECTING'") &&
+    bgSrc.includes('syncKeepAliveAlarm(false)') &&
+    bgSrc.includes('disconnectSocket(false)'),
+  'P0-1: 中繼模式 SW 喚醒 (RECONNECTING) 首連即主動發送 JOIN_ROOM 核驗，收到 ERR_ROOM_NOT_FOUND 時完整重置並斷開 Socket'
+);
+assert(
+  popupSrc.includes('canSyncCurrentTab') &&
+    popupSrc.includes('syncTabStatus') &&
+    popupSrc.includes('btn-force-sync-tab') &&
+    popupSrc.includes('force-sync-disabled-hint'),
+  'P0-2: 強制同步當前分頁具備支援頁有效性檢查、同步完成摘要回饋與 2 秒防連點冷卻'
+);
+assert(
+  popupSrc.includes('room-target-video-summary') &&
+    popupSrc.includes('btn-navigate-room-video') &&
+    bgSrc.includes("case 'BG_NAVIGATE_TO_ROOM_VIDEO':"),
+  'P1-1: 房間目標影片脫敏摘要顯示與觀眾一鍵前往房主影片 (BG_NAVIGATE_TO_ROOM_VIDEO 本地導航)'
+);
+assert(
+  contentSrc.includes('.video-pod') &&
+    contentSrc.includes('.video-pod__item') &&
+    contentSrc.includes('.base-video-sections-v1') &&
+    contentSrc.includes("p.includes('/list/')"),
+  'P1-2: Bilibili 適配器支援新版 .video-pod / .base-video-sections-v1 / /list/ 合集與多分 P 連播選擇器'
+);
+assert(
+  popupSrc.includes('syncine_default_allow_guest_control') &&
+    popupSrc.includes('default-allow-guest-control-checkbox') &&
+    bgSrc.includes('defaultAllowGuestControl'),
+  'P2-1: 建房面板記憶 syncine_default_allow_guest_control 偏好並於建房時自動套用與向下相容補發 TOGGLE_PERMISSION'
+);
+
 // ----------------------------------------------------
 // 總結報告
 // ----------------------------------------------------

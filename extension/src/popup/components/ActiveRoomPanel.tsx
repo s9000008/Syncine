@@ -18,6 +18,12 @@ interface ActiveRoomPanelProps {
   onSyncCurrentTab: () => void;
   onLeaveRoom: () => void;
   onReportSyncAnomaly?: () => void;
+  roomTargetVideoSummary?: string;
+  showNavigateToRoomVideo?: boolean;
+  onNavigateToRoomVideo?: () => void;
+  canSyncCurrentTab?: boolean;
+  syncTabStatus?: 'IDLE' | 'SYNCING' | 'SUCCESS';
+  syncedVideoSummary?: string;
   t: any;
 }
 
@@ -35,6 +41,12 @@ export const ActiveRoomPanel: React.FC<ActiveRoomPanelProps> = ({
   onSyncCurrentTab,
   onLeaveRoom,
   onReportSyncAnomaly,
+  roomTargetVideoSummary,
+  showNavigateToRoomVideo = false,
+  onNavigateToRoomVideo,
+  canSyncCurrentTab = true,
+  syncTabStatus = 'IDLE',
+  syncedVideoSummary = '',
   t
 }) => {
   const pendingRequests = roomState.pendingJoinRequests || [];
@@ -123,6 +135,39 @@ export const ActiveRoomPanel: React.FC<ActiveRoomPanelProps> = ({
             </span>
           </div>
         </div>
+
+        <div
+          data-testid="room-target-video-box"
+          className="border-t border-slate-700/60 pt-2 flex flex-col gap-1.5 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-slate-400 font-medium flex-shrink-0">
+              {t.roomUi.roomTargetVideoLabel}:
+            </span>
+            <span
+              data-testid="room-target-video-summary"
+              className={`font-mono text-[10px] truncate ${
+                roomTargetVideoSummary ? 'text-emerald-300 font-semibold' : 'text-slate-400 italic'
+              }`}
+              title={roomTargetVideoSummary || t.roomUi.roomTargetVideoIdle}
+            >
+              {roomTargetVideoSummary || t.roomUi.roomTargetVideoIdle}
+            </span>
+          </div>
+
+          {!roomState.isHost && showNavigateToRoomVideo && onNavigateToRoomVideo && (
+            <button
+              id="btn-navigate-room-video"
+              data-testid="btn-navigate-room-video"
+              type="button"
+              onClick={onNavigateToRoomVideo}
+              className="w-full py-1.5 px-2.5 bg-indigo-600/25 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-indigo-300" />
+              <span>{t.roomUi.navigateToRoomVideoBtn}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {roomState.isHost && pendingRequests.length > 0 && (
@@ -200,12 +245,34 @@ export const ActiveRoomPanel: React.FC<ActiveRoomPanelProps> = ({
           </div>
 
           <button
+            id="btn-force-sync-tab"
+            data-testid="btn-force-sync-tab"
             onClick={onSyncCurrentTab}
-            className="w-full bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-medium py-2 rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+            disabled={!canSyncCurrentTab || syncTabStatus !== 'IDLE'}
+            className="w-full bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-medium py-2 px-2.5 rounded-lg text-xs transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed truncate"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
-            {t.roomUi.forceSyncTab}
+            {syncTabStatus === 'SYNCING' ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                <span className="truncate">{t.roomUi.forceSyncTabSyncing}</span>
+              </>
+            ) : syncTabStatus === 'SUCCESS' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                <span className="truncate">{t.roomUi.forceSyncTabSuccess(syncedVideoSummary)}</span>
+              </>
+            ) : (
+              <>
+                <ExternalLink className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="truncate">{t.roomUi.forceSyncTab}</span>
+              </>
+            )}
           </button>
+          {!canSyncCurrentTab && (
+            <p data-testid="force-sync-disabled-hint" className="text-[10px] text-amber-300/90 text-center">
+              {t.roomUi.forceSyncTabDisabledHint}
+            </p>
+          )}
         </div>
       )}
 

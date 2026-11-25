@@ -7,7 +7,9 @@ import {
   DiagnosticReportRequestPayload,
   ReportCategory,
   UnifiedDiagnosticReport,
-  getCanonicalVideoUrl
+  getCanonicalVideoUrl,
+  getVideoIdentifier,
+  isNonVideoBrowsePage
 } from '../types/protocol';
 import {
   isPlatformActive,
@@ -62,18 +64,25 @@ export default function Popup() {
   const [activeTabUrl, setActiveTabUrl] = useState<string>('');
   const [serverHealth, setServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
   const [candidatesUnlocked, setCandidatesUnlocked] = useState<boolean>(false);
+  const [defaultAllowGuestControl, setDefaultAllowGuestControl] = useState<boolean>(false);
+  const [syncTabStatus, setSyncTabStatus] = useState<'IDLE' | 'SYNCING' | 'SUCCESS'>('IDLE');
+  const [syncedVideoSummary, setSyncedVideoSummary] = useState<string>('');
   const [, setVersionClicks] = useState<number>(0);
   const [unlockToast, setUnlockToast] = useState<string | null>(null);
   const [isVersionHovered, setIsVersionHovered] = useState<boolean>(false);
 
   const versionClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unlockToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncTabCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
-      chrome.storage.local.get(['syncine_unlock_candidates'], (res) => {
+      chrome.storage.local.get(['syncine_unlock_candidates', 'syncine_default_allow_guest_control'], (res) => {
         if (res && typeof res.syncine_unlock_candidates === 'boolean') {
           setCandidatesUnlocked(res.syncine_unlock_candidates);
+        }
+        if (res && typeof res.syncine_default_allow_guest_control === 'boolean') {
+          setDefaultAllowGuestControl(res.syncine_default_allow_guest_control);
         }
       });
     }
@@ -81,6 +90,9 @@ export default function Popup() {
       const listener = (changes: any, area: string) => {
         if (area === 'local' && changes.syncine_unlock_candidates) {
           setCandidatesUnlocked(Boolean(changes.syncine_unlock_candidates.newValue));
+        }
+        if (area === 'local' && changes.syncine_default_allow_guest_control) {
+          setDefaultAllowGuestControl(Boolean(changes.syncine_default_allow_guest_control.newValue));
         }
       };
       chrome.storage.onChanged.addListener(listener);
@@ -92,6 +104,7 @@ export default function Popup() {
     return () => {
       if (versionClickTimerRef.current) clearTimeout(versionClickTimerRef.current);
       if (unlockToastTimerRef.current) clearTimeout(unlockToastTimerRef.current);
+      if (syncTabCooldownTimerRef.current) clearTimeout(syncTabCooldownTimerRef.current);
     };
   }, []);
 
@@ -299,7 +312,8 @@ export default function Popup() {
           mode: connectionMode,
           customServerUrl: connectionMode === 'CUSTOM_IP' ? targetServerUrl : undefined,
           language,
-          allowUniversal: candidatesUnlocked
+          allowUniversal: candidatesUnlocked,
+          allowGuestControl: defaultAllowGuestControl
         }
       },
       (res) => {
@@ -412,13 +426,82 @@ export default function Popup() {
     });
   };
 
+  const handleDefaultAllowGuestControlChange = (checked: boolean) => {
+    setDefaultAllowGuestControl(checked);
+    if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+      chrome.storage.local.set({ syncine_default_allow_guest_control: checked });
+    }
+  };
+
+  const formatDesensitizedVideoSummary = (rawUrl?: string): string => {
+    if (!rawUrl || !rawUrl.trim() || isNonVideoBrowsePage(rawUrl)) return '';
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      const matchedPlatform = getPlatformByUrl(rawUrl);
+      const siteLabel = matchedPlatform ? matchedPlatform.name : parsed.hostname.replace(/^www\./, '');
+      const videoId = getVideoIdentifier(rawUrl);
+      if (videoId && videoId.includes(':') && !videoId.startsWith('http://') && !videoId.startsWith('https://')) {
+        const cleanId = videoId.slice(videoId.indexOf(':') + 1).slice(0, 28);
+        return cleanId ? `${siteLabel} • ${cleanId}` : siteLabel;
+      }
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      const tailSeg = segments.length > 0 ? segments[segments.length - 1].slice(0, 24) : '';
+      return tailSeg ? `${siteLabel} • ${tailSeg}` : siteLabel;
+    } catch {
+      return '';
+    }
+  };
+
+  const canSyncCurrentTab = Boolean(
+    isTargetSite &&
+      activeTabUrl &&
+      (activeTabUrl.startsWith('http://') || activeTabUrl.startsWith('https://')) &&
+      !isNonVideoBrowsePage(activeTabUrl)
+  );
+
   const handleSyncCurrentTab = () => {
-    if (!activeTabUrl || (!activeTabUrl.startsWith('http://') && !activeTabUrl.startsWith('https://'))) return;
-    safeSendMessage({
-      type: 'BG_REDIRECT_ROOM',
-      payload: {
-        targetUrl: getCanonicalVideoUrl(activeTabUrl),
-        allowUniversal: candidatesUnlocked
+    if (!canSyncCurrentTab || syncTabStatus !== 'IDLE') return;
+    const cleanTargetUrl = getCanonicalVideoUrl(activeTabUrl);
+    const summary = formatDesensitizedVideoSummary(cleanTargetUrl);
+    setSyncTabStatus('SYNCING');
+    safeSendMessage(
+      {
+        type: 'BG_REDIRECT_ROOM',
+        payload: {
+          targetUrl: cleanTargetUrl,
+          allowUniversal: candidatesUnlocked
+        }
+      },
+      (res) => {
+        if (res?.success === false) {
+          setSyncTabStatus('IDLE');
+          const code = res?.code || res?.error || 'ERR_UNAUTHORIZED_URL';
+          setLastErrorCode(code);
+          setErrorMessage(translateReturnCode(code));
+          return;
+        }
+        setSyncedVideoSummary(summary);
+        setSyncTabStatus('SUCCESS');
+        setRoomState((prev) => (prev ? { ...prev, currentUrl: cleanTargetUrl } : prev));
+        if (syncTabCooldownTimerRef.current) clearTimeout(syncTabCooldownTimerRef.current);
+        syncTabCooldownTimerRef.current = setTimeout(() => {
+          setSyncTabStatus('IDLE');
+          syncTabCooldownTimerRef.current = null;
+        }, 2000);
+      }
+    );
+  };
+
+  const handleNavigateToRoomVideo = () => {
+    if (!roomState?.currentUrl) return;
+    safeSendMessage({ type: 'BG_NAVIGATE_TO_ROOM_VIDEO' }, (res) => {
+      if (res?.success && res?.targetUrl) {
+        setActiveTabUrl(res.targetUrl);
+      } else if (res?.success === false) {
+        const code = res?.code || res?.error || 'ERR_UNAUTHORIZED_URL';
+        setLastErrorCode(code);
+        setErrorMessage(translateReturnCode(code));
       }
     });
   };
@@ -790,6 +873,8 @@ export default function Popup() {
             loading={loading}
             onJoinRoom={handleJoinRoom}
             onCreateRoom={handleCreateRoom}
+            defaultAllowGuestControl={defaultAllowGuestControl}
+            onDefaultAllowGuestControlChange={handleDefaultAllowGuestControlChange}
             t={t}
           />
         ) : (
@@ -817,6 +902,17 @@ export default function Popup() {
               onSyncCurrentTab={handleSyncCurrentTab}
               onLeaveRoom={handleLeaveRoom}
               onReportSyncAnomaly={() => handleOpenIssueReporter('SYNC_BEHAVIOR')}
+              roomTargetVideoSummary={formatDesensitizedVideoSummary(roomState.currentUrl)}
+              showNavigateToRoomVideo={Boolean(
+                !roomState.isHost &&
+                  roomState.currentUrl &&
+                  !isNonVideoBrowsePage(roomState.currentUrl) &&
+                  getVideoIdentifier(activeTabUrl) !== getVideoIdentifier(roomState.currentUrl)
+              )}
+              onNavigateToRoomVideo={handleNavigateToRoomVideo}
+              canSyncCurrentTab={canSyncCurrentTab}
+              syncTabStatus={syncTabStatus}
+              syncedVideoSummary={syncedVideoSummary}
               t={t}
             />
           </div>

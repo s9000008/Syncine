@@ -96,11 +96,12 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
   const cleanUrl = sanitizeRoomInitialUrl(payload?.currentUrl);
   const userId = getUserId();
   const candidatesUnlocked = getCandidatesUnlocked();
+  const defaultAllowGuestControl = Boolean(payload?.allowGuestControl ?? payload?.defaultAllowGuestControl);
 
   if (mode === 'P2P') {
     sendOffscreenMessage({
       type: 'OFFSCREEN_PEER_CREATE_ROOM',
-      payload: { userId }
+      payload: { userId, allowGuestControl: defaultAllowGuestControl }
     } as ExtensionMessage)
       .then((res) => {
         if (res?.success) {
@@ -108,7 +109,7 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
           const nextState: RoomStateInfo = {
             roomId: res.roomId,
             isHost: true,
-            allowGuestControl: false,
+            allowGuestControl: defaultAllowGuestControl,
             serverUrl: 'P2P',
             currentUrl: cleanUrl,
             mode: 'P2P',
@@ -121,6 +122,12 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
           setRoomState(nextState);
           persistRoomSession(nextState);
           syncKeepAliveAlarm(true);
+          if (defaultAllowGuestControl) {
+            sendOffscreenMessage({
+              type: 'OFFSCREEN_UPDATE_PERMISSION',
+              payload: { allowGuestControl: true }
+            } as ExtensionMessage).catch(() => {});
+          }
           broadcastToVideoTabs({
             type: 'CS_ROOM_STATE_CHANGED',
             payload: nextState
@@ -153,7 +160,8 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
           mode,
           customServerUrl: mode === 'CUSTOM_IP' ? serverUrl : undefined,
           language: payload?.language,
-          allowUniversal: candidatesUnlocked
+          allowUniversal: candidatesUnlocked,
+          allowGuestControl: defaultAllowGuestControl
         }
       });
 
@@ -176,10 +184,18 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
         clearTimeout(createTimer);
         cleanupCreateListeners();
         const compositeCode = formatShareCode(mode, res.roomId, serverUrl);
+        const resolvedAllowGuestControl = Boolean(res.data?.allowGuestControl) || defaultAllowGuestControl;
+        if (defaultAllowGuestControl && !res.data?.allowGuestControl) {
+          s.emit('TOGGLE_PERMISSION', {
+            event: 'TOGGLE_PERMISSION',
+            roomId: res.roomId,
+            data: { allowGuestControl: true }
+          });
+        }
         const nextState: RoomStateInfo = {
           roomId: res.roomId,
           isHost: true,
-          allowGuestControl: Boolean(res.data?.allowGuestControl),
+          allowGuestControl: resolvedAllowGuestControl,
           serverUrl,
           currentUrl: cleanUrl,
           mode,
@@ -542,6 +558,26 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
           } else {
             sendResponse({ success: false, error: 'ERR_HOST_ONLY', code: 'ERR_HOST_ONLY' });
           }
+        });
+        return true;
+      }
+
+      case 'BG_NAVIGATE_TO_ROOM_VIDEO': {
+        hydrateBackgroundSession().then(() => {
+          const currentRoomState = getRoomState();
+          const rawUrl = currentRoomState?.currentUrl || '';
+          const cleanTarget = rawUrl ? getCanonicalVideoUrl(rawUrl) : '';
+          if (!cleanTarget) {
+            sendResponse({ success: false, error: 'ERR_INVALID_CODE', code: 'ERR_INVALID_CODE' });
+            return;
+          }
+          if (!isUrlAllowed(cleanTarget)) {
+            verifyAndRedirect(cleanTarget);
+            sendResponse({ success: false, error: 'ERR_UNAUTHORIZED_URL', code: 'ERR_UNAUTHORIZED_URL' });
+            return;
+          }
+          verifyAndRedirect(cleanTarget);
+          sendResponse({ success: true, targetUrl: cleanTarget });
         });
         return true;
       }

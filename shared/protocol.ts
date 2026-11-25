@@ -127,6 +127,7 @@ export interface CreateRoomReq {
     mode?: ConnectionMode;
     allowUniversal?: boolean;
     language?: string;
+    allowGuestControl?: boolean;
   };
 }
 
@@ -205,6 +206,7 @@ export interface ExtensionMessage {
     | 'BG_JOIN_ROOM'
     | 'BG_SYNC_STATE'
     | 'BG_REDIRECT_ROOM'
+    | 'BG_NAVIGATE_TO_ROOM_VIDEO'
     | 'BG_TOGGLE_PERMISSION'
     | 'BG_LEAVE_ROOM'
     | 'BG_APPROVE_JOIN_REQUEST'

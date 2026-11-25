@@ -190,7 +190,7 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 100));
 
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.1'));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -295,7 +295,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.11.1'));
       if (verSpan) {
         verSpan.click();
         verSpan.click();
@@ -840,6 +840,58 @@ async function runHeadlessUserPersonaTests() {
     assert(
       initSyncWhileWaiting === 0 && initSyncAfterApproved >= 1,
       `[First-Run Update & P2P Approval E2E] 擴充套件更新熱重注後，P2P 審核等待期間不提前鎖死 (${initSyncWhileWaiting})，房主核准瞬間立即觸發初始同步請求 (${initSyncAfterApproved})`
+    );
+
+    // 8.3 驗證 v2.11.1 房間目標影片摘要顯示、觀眾「前往房主目前的影片」按鈕與房主「強制同步當前分頁」回饋
+    await contentionPopupB.reload({ waitUntil: 'domcontentloaded' });
+    await new Promise((r) => setTimeout(r, 400));
+    const guestRoomUiResult = await contentionPopupB.evaluate(() => {
+      const summaryEl = document.querySelector('[data-testid="room-target-video-summary"]');
+      const guestNavBtn = document.querySelector('[data-testid="btn-navigate-room-video"]');
+      return {
+        summaryText: summaryEl ? summaryEl.textContent : '',
+        hasGuestNavBtn: Boolean(guestNavBtn)
+      };
+    });
+
+    await contentionPopupB.evaluate(async () => {
+      await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          {
+            type: 'CS_ROOM_STATE_CHANGED',
+            payload: {
+              roomId: 'ROOM999Z',
+              isHost: true,
+              allowGuestControl: false,
+              serverUrl: 'https://syncine.fly.dev',
+              currentUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+              mode: 'DEFAULT'
+            }
+          },
+          () => resolve()
+        );
+      });
+    });
+    await contentionPopupB.reload({ waitUntil: 'domcontentloaded' });
+    await new Promise((r) => setTimeout(r, 400));
+    const hostRoomUiResult = await contentionPopupB.evaluate(() => {
+      const summaryEl = document.querySelector('[data-testid="room-target-video-summary"]');
+      const forceSyncBtn = document.querySelector('[data-testid="btn-force-sync-tab"]');
+      const guestNavBtn = document.querySelector('[data-testid="btn-navigate-room-video"]');
+      return {
+        summaryText: summaryEl ? summaryEl.textContent : '',
+        hasForceSyncBtn: Boolean(forceSyncBtn),
+        hasGuestNavBtnForHost: Boolean(guestNavBtn)
+      };
+    });
+    assert(
+      guestRoomUiResult.summaryText.includes('YouTube') &&
+        guestRoomUiResult.hasGuestNavBtn === true &&
+        hostRoomUiResult.summaryText.includes('YouTube') &&
+        hostRoomUiResult.summaryText.includes('dQw4w9WgXcQ') &&
+        hostRoomUiResult.hasForceSyncBtn === true &&
+        hostRoomUiResult.hasGuestNavBtnForHost === false,
+      `[v2.11.1 Room UX E2E] 觀眾與房主面板正確顯示脫敏目標影片摘要 (${hostRoomUiResult.summaryText})、觀眾一鍵導航按鈕與房主強制同步按鈕`
     );
   } finally {
     if (browserA) await browserA.close();
