@@ -261,6 +261,7 @@ io.on('connection', (socket: Socket) => {
     }
 
     const room = result.room;
+    const isConnectionReplacement = Boolean(result.evictedSocketIds && result.evictedSocketIds.length > 0);
     if (result.evictedSocketIds && result.evictedSocketIds.length > 0) {
       for (const oldSocketId of result.evictedSocketIds) {
         io.sockets.sockets.get(oldSocketId)?.leave(room.roomId);
@@ -281,13 +282,15 @@ io.on('connection', (socket: Socket) => {
       }
     });
 
-    // 通知房間其他成員有新進人員 (攜帶 socketId 以利 WebRTC P2P 建立連線)
-    socket.to(room.roomId).emit('MEMBER_JOINED', {
-      userId: data.userId,
-      socketId: socket.id,
-      memberCount: room.members.size,
-      mode: room.mode
-    });
+    // 若非同 userId 連線置換，才通知房間其他成員有新進人員；同用戶重連置換略過 MEMBER_JOINED 廣播以避免事件語意混淆
+    if (!isConnectionReplacement) {
+      socket.to(room.roomId).emit('MEMBER_JOINED', {
+        userId: data.userId,
+        socketId: socket.id,
+        memberCount: room.members.size,
+        mode: room.mode
+      });
+    }
 
     // 廣播最新人數給全房
     io.to(room.roomId).emit('MEMBER_COUNT_UPDATED', { count: room.members.size });

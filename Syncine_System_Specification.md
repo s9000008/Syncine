@@ -419,7 +419,7 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 2. **合規 Alarm 喚醒備援**：Background Script 僅於**活躍房間連線期間**註冊 `chrome.alarms`（週期 `periodInMinutes: 0.5`，符合 MV3 最小 0.5 分鐘規範），離開房間或連線結束後立即 `chrome.alarms.clear()`；觸發時執行本機連線狀態健康巡檢與重連補償（依賴 Socket.IO 內建 Engine.IO ping/pong，不向後端發送無接收端之冗餘自訂事件）。
 3. **SW 喚醒非同步 Hydration 防競爭與全狀態持久化**：
    - Service Worker 啟動時透過單例 `ensureSessionHydrated()` Promise 讀取 `chrome.storage.local` 還原房間狀態；所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_NAVIGATE_TO_ROOM_VIDEO`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）必須先 `await ensureSessionHydrated()`，且所有房內狀態異動（含權限切換與 P2P 連線狀態切換）均須呼叫 `persistRoomSession()` 持久化。
-   - **中繼模式喚醒自動核銷過期房間**：當 Service Worker 喚醒還原中繼工作階段（`connectionStatus === 'RECONNECTING'`）並建立 Socket 連線時，**首次 `connect` 事件即必須主動發送 `JOIN_ROOM`（`isReconnecting: true`）核驗房間存活**（不可僅依 `connectCount > 1` 判斷）。當收到伺服器回傳 `ERR_ROOM_NOT_FOUND` 或 `ERR_ROOM_CLOSED`（包含 `GET_ROOM_MEMBER_COUNT` 查無房間時主動回傳之 `ERR_ROOM_NOT_FOUND`），客戶端必須立即清空 `roomState` 與 `chrome.storage.local`、停止 `syncKeepAliveAlarm(false)`、清除 `memberCountSyncTimer` 並主動斷開無效 Socket，避免殘留殭屍房間面板。
+   - **中繼模式喚醒自動核銷過期房間 (BS-01)**：當 Service Worker 喚醒還原中繼工作階段（一律進入 `connectionStatus === 'RECONNECTING'`）或斷線重連建立 Socket 連線時，**首次 `connect` 事件即必須維持 `connectionStatus = 'RECONNECTING'` 並主動發送 `JOIN_ROOM`（`isReconnecting: true`）核驗房間存活**（不可僅依 `connectCount > 1` 判斷，亦不可於收到 `JOIN_ROOM_SUCCESS` 前提前轉為 `'CONNECTED'` 避免出現短暫假連線綠燈）；僅於收到 `JOIN_ROOM_SUCCESS` 確認房間存活後才轉移為 `'CONNECTED'` 並持久化。當收到伺服器回傳 `ERR_ROOM_NOT_FOUND` 或 `ERR_ROOM_CLOSED`（包含 `GET_ROOM_MEMBER_COUNT` 查無房間時主動回傳之 `ERR_ROOM_NOT_FOUND`），客戶端必須立即完成「清空 `roomState` 記憶體與 `chrome.storage.local` → `syncKeepAliveAlarm(false)` → 清除 `memberCountSyncTimer` 定時器 → `disconnectSocket(false)` 斷開無效 Socket → 廣播重置 UI 回首頁」。
    - 若還原之工作階段為 `P2P` 模式且底層 Peer 連線已隨休眠或斷網失效，應立即清理本地房間狀態並回到初始開房／入房畫面，避免房主誤以為仍在開房狀態。
 
 ---
@@ -607,6 +607,19 @@ export interface UnifiedDiagnosticReport {
   contentionDetected: boolean;
   truncated?: boolean;       // 當 URL body 超過 3500 字元自動精簡時標記為 true
 }
+
+// 10. 擴充套件內部觀眾一鍵前往房主目標影片訊息契約 (v2.11.1 規格)
+// 邊界規範：僅限觀眾本機當前分頁經 isUrlAllowed 白名單驗證後執行 verifyAndRedirect 本地導航，嚴禁向全房廣播 REDIRECT_ROOM
+export interface NavigateToRoomVideoMsg {
+  type: 'BG_NAVIGATE_TO_ROOM_VIDEO';
+}
+
+export interface NavigateToRoomVideoRes {
+  success: boolean;
+  targetUrl?: string;
+  error?: string;
+  code?: string;
+}
 ```
 
 ---
@@ -666,11 +679,13 @@ export interface UnifiedDiagnosticReport {
    - **Page Lifecycle API (bfcache)**：監聽 `pagehide` 與 `pageshow` 事件。在分頁進入快退快進快取（bfcache）時主動中斷長連接 Port，喚醒時自動重連並恢復房間最新狀態。
    - **主動捕捉 `chrome.runtime.lastError`**：於 `port.onDisconnect` 與後端訊息回呼中顯式存取 `lastError`，消除瀏覽器未捕捉異常警示。
 
-8. **中繼工作階段一致性與房內觀影互動體驗優化 (Relay Session Consistency & Watch UX Optimization - v2.11.1)**：
-   - **伺服器端同房同用戶唯一連線去重**：任何成員（房主與觀眾皆適用）以相同 `userId` 重新加入同一房間時，伺服器主動移除 `room.members` 與 `socketToRoom` 中殘留之舊 `socketId` 並令舊 Socket `leave(room.roomId)`，杜絕斷線重連瞬間房內人數虛增。
-   - **「強制同步當前分頁」有效性檢查、視覺回饋與防連點**：Popup 檢查房主目前分頁是否為有效支援影片播放頁（非支援頁、平台瀏覽首頁或系統頁時停用按鈕並顯示引導提示）；點擊觸發 `BG_REDIRECT_ROOM` 成功後，按鈕即時切換為「`同步中 → ✓ 已同步至房間（附純網域/集數摘要）`」並實施 **2 秒防連點冷卻**。
-   - **房間目標影片狀態顯示與觀眾「一鍵前往房主影片」**：於 `ActiveRoomPanel` 顯示房間目前鎖定目標影片摘要（僅顯示脫敏平台／網域與集數關鍵識別碼，不含查詢 Token；若 `currentUrl` 為空則提示「等待房主開啟影片分頁」）。當觀眾目前分頁與 `roomState.currentUrl` 不一致（比對 `getVideoIdentifier`）時，顯示「前往房主目前的影片」按鈕，點擊發送 `BG_NAVIGATE_TO_ROOM_VIDEO`，於 Background 通過 `isUrlAllowed` 驗證後執行本地分頁 `verifyAndRedirect`（**僅導航觀眾本機分頁，絕不向全房廣播 `REDIRECT_ROOM`**）。
-   - **記憶「建房預設允許觀眾控制」個人偏好**：於建房面板提供核取方塊並持久化於 `chrome.storage.local`（`syncine_default_allow_guest_control`，預設 `false`）。建房時無論 P2P 或中繼模式均自動套用該權限初始值；若舊版中繼伺服器於 `CREATE_ROOM_SUCCESS` 回傳 `allowGuestControl: false` 而使用者偏好為 `true`，客戶端自動補發 `TOGGLE_PERMISSION` 確保向下相容。
+8. **中繼工作階段一致性與房內觀影互動體驗優化及業務驗收基準 (Relay Session Consistency & Watch UX Optimization - v2.11.1, BS-01 ~ BS-06)**：
+   - **BS-01（P0-1 中繼喚醒自動核銷）**：SW 喚醒還原中繼工作階段一律進入 `RECONNECTING`，首連即維持 `RECONNECTING` 並發送 `JOIN_ROOM (isReconnecting: true)` 核驗存活，僅於收到 `JOIN_ROOM_SUCCESS` 後才轉為 `CONNECTED` 並持久化；`GET_ROOM_MEMBER_COUNT` 查無房間時伺服器亦須回傳 `ERR_ROOM_NOT_FOUND`。收到 `ERR_ROOM_NOT_FOUND` / `ERR_ROOM_CLOSED` 後，須完成「清空記憶體與 storage → `syncKeepAliveAlarm(false)` → 清除定時器 → 斷開 Socket → 廣播重置 UI 回首頁」。
+   - **BS-02（P0-3 同房同用戶唯一連線去重）**：同一房間內同一 `userId` 同時僅允許 1 條有效 `socketId`（Host 與 Guest 皆適用），置換不計入 `MAX_ROOM_MEMBERS` 上限阻擋，且被移除之舊 `socketId`（由伺服器主動移除 `room.members` 與 `socketToRoom` 並執行 `leave(room.roomId)`）後續斷線不可觸發寬限倒數或人數扣減。當發生同 `userId` 連線置換（`evictedSocketIds.length > 0`）時，略過 `MEMBER_JOINED` 廣播，僅維持 `MEMBER_COUNT_UPDATED` 校準與 `REQUEST_CURRENT_STATE`（若為 Guest）狀態拉取。**安全邊界**：未持有效 `resumeToken` 冒用 `hostUserId` 者強制降級為 Guest，絕不可踢除線上真房主。
+   - **BS-03（P0-2 強制同步當前分頁回饋與冷卻）**：僅當房主停留在有效支援之 HTTP/HTTPS 影片播放頁（非 `isNonVideoBrowsePage`）時按鈕可用；不符條件時按鈕呈 `disabled` 並顯示引導文案。觸發 `BG_REDIRECT_ROOM` 成功後顯示「`同步中... → ✓ 已同步至房間（附純網域/集數摘要）`」並執行 **2 秒防連點冷卻**；失敗則即時解鎖並顯示標準 ReturnCode。
+   - **BS-04（P1-1 房內目標影片展示與觀眾一鍵導航）**：房內面板僅顯示脫敏目標影片摘要（平台名/網域＋短 ID，嚴禁含 query token），未鎖定影片時顯示待機引導（「等待房主開啟影片分頁」）。僅當 `!isHost`、房間已鎖定有效影片、且觀眾 `getVideoIdentifier(activeTabUrl) !== getVideoIdentifier(roomState.currentUrl)` 時，顯示「前往房主目前的影片」按鈕；點擊僅執行 `BG_NAVIGATE_TO_ROOM_VIDEO` 本機白名單導航（經 `isUrlAllowed` + `verifyAndRedirect`），絕不廣播 `REDIRECT_ROOM`。
+   - **BS-05（P1-2 Bilibili 新版選集連播補強）**：涵蓋 `/bangumi/play/`、`/list/`、`?p=` 及新版 `.video-pod` / `.base-video-sections-v1` 等選集結構；嚴格維持單部獨立影片不誤觸發房間跳轉守衛。
+   - **BS-06（P2-1 預設允許觀眾控制偏好與向下相容）**：建房分頁記憶 `syncine_default_allow_guest_control`（預設 `false`）；P2P 模式透過 `OFFSCREEN_UPDATE_PERMISSION` 同步，Relay 模式支援建房參數初始化且於舊版伺服器回傳 `false` 時自動補發 `TOGGLE_PERMISSION(true)`。
 
 ---
 

@@ -1388,12 +1388,15 @@ assert(
   'Popup 與 Background 完整串接 v2.11.0 分類化問題回報契約 (DiagnosticReportRequestPayload)'
 );
 
-// 4. v2.11.1 中繼工作階段與觀影體驗優化 (P0-1, P0-2, P1-1, P1-2, P2-1) 驗證
+// 4. v2.11.1 中繼工作階段與觀影體驗優化 (BS-01 ~ BS-06) 驗證
+const socketClientSrc = fs.readFileSync(path.join(__dirname, 'src/background/modules/socketClient.ts'), 'utf-8');
 assert(
-  bgSrc.includes("connectCount > 1 || currentRoomState.connectionStatus === 'RECONNECTING'") &&
-    bgSrc.includes('syncKeepAliveAlarm(false)') &&
-    bgSrc.includes('disconnectSocket(false)'),
-  'P0-1: 中繼模式 SW 喚醒 (RECONNECTING) 首連即主動發送 JOIN_ROOM 核驗，收到 ERR_ROOM_NOT_FOUND 時完整重置並斷開 Socket'
+  socketClientSrc.includes("connectCount > 1 || currentRoomState.connectionStatus === 'RECONNECTING'") &&
+    /if\s*\(\s*shouldRejoinRoom\s*\)\s*\{\s*currentRoomState\.connectionStatus\s*=\s*'RECONNECTING'/.test(socketClientSrc) &&
+    /\}\s*else\s*\{\s*currentRoomState\.connectionStatus\s*=\s*'CONNECTED';\s*persistRoomSession\(currentRoomState\);/.test(socketClientSrc) &&
+    socketClientSrc.includes('syncKeepAliveAlarm(false)') &&
+    socketClientSrc.includes('disconnectSocket(false)'),
+  'BS-01 (P0-1): 中繼模式 SW 喚醒/重連首連維持 RECONNECTING 發送 JOIN_ROOM 核驗 (僅於 JOIN_ROOM_SUCCESS 才轉 CONNECTED)，收到 ERR_ROOM_NOT_FOUND 時完整重置並斷開 Socket'
 );
 assert(
   popupSrc.includes('canSyncCurrentTab') &&

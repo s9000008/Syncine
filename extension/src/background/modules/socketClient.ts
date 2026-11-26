@@ -89,13 +89,11 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
           Boolean(currentRoomState.roomId) &&
           currentRoomState.mode !== 'P2P';
 
-        currentRoomState.connectionStatus = 'CONNECTED';
-        persistRoomSession(currentRoomState);
-
-        // 若為斷線後的重新連線或 Service Worker 喚醒還原工作階段，主動發送 JOIN_ROOM 進行房間狀態回魂與存活核驗
+        // 若為斷線後的重新連線或 Service Worker 喚醒還原工作階段，維持 RECONNECTING 並主動發送 JOIN_ROOM 進行房間狀態回魂與存活核驗，僅於 JOIN_ROOM_SUCCESS 確認房間存活後才轉為 CONNECTED 並持久化
         if (shouldRejoinRoom) {
+          currentRoomState.connectionStatus = 'RECONNECTING';
           console.log(
-            `[Background Reconnect] 網路連線已恢復或工作階段喚醒 (ID: ${newSocket.id})，自動發送 JOIN_ROOM 回魂加入房間: ${sanitizeLog(currentRoomState.roomId)}`
+            `[Background Reconnect] 網路連線已恢復或工作階段喚醒 (ID: ${newSocket.id})，維持 RECONNECTING 並自動發送 JOIN_ROOM 回魂加入房間: ${sanitizeLog(currentRoomState.roomId)}`
           );
           newSocket.emit('JOIN_ROOM', {
             event: 'JOIN_ROOM',
@@ -107,6 +105,9 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
               resumeToken: currentRoomState.resumeToken
             }
           });
+        } else {
+          currentRoomState.connectionStatus = 'CONNECTED';
+          persistRoomSession(currentRoomState);
         }
 
         broadcastRoomState(currentRoomState);

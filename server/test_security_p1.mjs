@@ -249,7 +249,16 @@ import('./dist/rateLimiter.js').then(({ RateLimiter }) => {
     assert.strictEqual(hostReconnect.isHost, true);
     assert.strictEqual(roomWithPerm.members.has('host-sock-1'), false, 'P0-3: 真房主重連後舊 hostSocketId 已去重清理');
     assert.strictEqual(roomWithPerm.hostSocketId, 'host-sock-2');
-    console.log('  ✅ [PASS] D-02 / D-05 / D-07 / P0-3 / P2-1 伺服器白名單、唯一連線去重與預設權限全部驗證通過！');
+
+    // BS-02: 被置換剔除之舊 socketId (guest-sock-1 / host-sock-1) 後續觸發斷線時，不可觸發寬限倒數或扣減人數
+    const memberCountBeforeStaleDisconnect = roomWithPerm.members.size;
+    const staleGuestDisc = dedupManager.handleDisconnect('guest-sock-1');
+    const staleHostDisc = dedupManager.handleDisconnect('host-sock-1');
+    assert.strictEqual(staleGuestDisc.roomId, undefined, 'BS-02: 已置換之舊觀眾 socketId 後續斷線不影響房間');
+    assert.strictEqual(staleHostDisc.roomId, undefined, 'BS-02: 已置換之舊房主 socketId 後續斷線不觸發房主離線倒數');
+    assert.strictEqual(roomWithPerm.hostDisconnectTimer, undefined, 'BS-02: 舊房主 socketId 斷線不可啟動 hostDisconnectTimer');
+    assert.strictEqual(roomWithPerm.members.size, memberCountBeforeStaleDisconnect, 'BS-02: 舊 socketId 斷線不可扣減有效成員數');
+    console.log('  ✅ [PASS] D-02 / D-05 / D-07 / BS-02 / BS-06 伺服器白名單、唯一連線去重與預設權限全部驗證通過！');
   });
 });
 
