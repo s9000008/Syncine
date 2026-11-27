@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { getCanonicalVideoUrl, validateSyncData } from '../../types/protocol';
+import { RoomStateInfo, getCanonicalVideoUrl, validateSyncData } from '../../types/protocol';
 import { sanitizeLog } from '../../utils/sanitize';
 import { getRoomState, getUserId, persistRoomSession, setRoomState } from './session';
 import { broadcastRoomState, broadcastToVideoTabs, isUrlAllowed, verifyAndRedirect } from './redirector';
@@ -7,6 +7,21 @@ import { syncKeepAliveAlarm } from './keepAlive';
 
 let socket: Socket | null = null;
 let memberCountSyncTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * 判斷中繼連線於 connect 時是否必須主動送出 JOIN_ROOM 回魂與核驗存活
+ * 涵蓋：同 Socket 斷線重連 (connectCount > 1)、SW 喚醒還原 (RECONNECTING)、與斷線後 Alarm 重建 Socket (DISCONNECTED)
+ */
+export function shouldRejoinRelayRoom(connectCount: number, roomState: RoomStateInfo | null): boolean {
+  if (!roomState || !roomState.roomId || roomState.mode === 'P2P') {
+    return false;
+  }
+  return (
+    connectCount > 1 ||
+    roomState.connectionStatus === 'RECONNECTING' ||
+    roomState.connectionStatus === 'DISCONNECTED'
+  );
+}
 
 export function getSocket(): Socket | null {
   return socket;
@@ -84,10 +99,7 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
 
       const currentRoomState = getRoomState();
       if (currentRoomState) {
-        const shouldRejoinRoom =
-          (connectCount > 1 || currentRoomState.connectionStatus === 'RECONNECTING') &&
-          Boolean(currentRoomState.roomId) &&
-          currentRoomState.mode !== 'P2P';
+        const shouldRejoinRoom = shouldRejoinRelayRoom(connectCount, currentRoomState);
 
         // 若為斷線後的重新連線或 Service Worker 喚醒還原工作階段，維持 RECONNECTING 並主動發送 JOIN_ROOM 進行房間狀態回魂與存活核驗，僅於 JOIN_ROOM_SUCCESS 確認房間存活後才轉為 CONNECTED 並持久化
         if (shouldRejoinRoom) {

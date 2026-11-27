@@ -1388,16 +1388,192 @@ assert(
   'Popup 與 Background 完整串接 v2.11.0 分類化問題回報契約 (DiagnosticReportRequestPayload)'
 );
 
-// 4. v2.11.1 中繼工作階段與觀影體驗優化 (BS-01 ~ BS-06) 驗證
+// 4. v2.11.1 中繼工作階段與觀影體驗優化 (BS-01 ~ BS-06 / FIX-01 ~ FIX-03) 執行期與規格驗證
 const socketClientSrc = fs.readFileSync(path.join(__dirname, 'src/background/modules/socketClient.ts'), 'utf-8');
+const keepAliveSrc = fs.readFileSync(path.join(__dirname, 'src/background/modules/keepAlive.ts'), 'utf-8');
+
 assert(
-  socketClientSrc.includes("connectCount > 1 || currentRoomState.connectionStatus === 'RECONNECTING'") &&
+  socketClientSrc.includes('shouldRejoinRelayRoom') &&
+    socketClientSrc.includes("roomState.connectionStatus === 'RECONNECTING'") &&
+    socketClientSrc.includes("roomState.connectionStatus === 'DISCONNECTED'") &&
     /if\s*\(\s*shouldRejoinRoom\s*\)\s*\{\s*currentRoomState\.connectionStatus\s*=\s*'RECONNECTING'/.test(socketClientSrc) &&
     /\}\s*else\s*\{\s*currentRoomState\.connectionStatus\s*=\s*'CONNECTED';\s*persistRoomSession\(currentRoomState\);/.test(socketClientSrc) &&
     socketClientSrc.includes('syncKeepAliveAlarm(false)') &&
     socketClientSrc.includes('disconnectSocket(false)'),
-  'BS-01 (P0-1): 中繼模式 SW 喚醒/重連首連維持 RECONNECTING 發送 JOIN_ROOM 核驗 (僅於 JOIN_ROOM_SUCCESS 才轉 CONNECTED)，收到 ERR_ROOM_NOT_FOUND 時完整重置並斷開 Socket'
+  'BS-01 / FIX-01: 中繼模式 SW 喚醒 (RECONNECTING) 與 Alarm 斷線復連 (DISCONNECTED) 首連皆維持 RECONNECTING 發送 JOIN_ROOM 核驗，收到 ERR_ROOM_NOT_FOUND 時完整重置並斷開 Socket'
 );
+
+// FIX-01 執行期實測：shouldRejoinRelayRoom 狀態機矩陣
+const socketClientModulePath = path.join(__dirname, 'dist_test/socketClient.mjs');
+execSync(
+  `npx esbuild "${path.join(__dirname, 'src/background/modules/socketClient.ts')}" --bundle --format=esm --outfile="${socketClientModulePath}"`,
+  { stdio: 'pipe' }
+);
+const { shouldRejoinRelayRoom } = await import(`file://${socketClientModulePath.replace(/\\/g, '/')}`);
+
+assert(
+  shouldRejoinRelayRoom(1, { roomId: 'X7UWBQ', mode: 'DEFAULT', connectionStatus: 'RECONNECTING', isHost: false, allowGuestControl: true, serverUrl: 'https://relay.example.com' }) === true &&
+    shouldRejoinRelayRoom(1, { roomId: 'X7UWBQ', mode: 'DEFAULT', connectionStatus: 'DISCONNECTED', isHost: false, allowGuestControl: true, serverUrl: 'https://relay.example.com' }) === true &&
+    shouldRejoinRelayRoom(2, { roomId: 'X7UWBQ', mode: 'CUSTOM_IP', connectionStatus: 'CONNECTED', isHost: true, allowGuestControl: false, serverUrl: 'https://custom.example.com' }) === true &&
+    shouldRejoinRelayRoom(1, { roomId: 'X7UWBQ', mode: 'DEFAULT', connectionStatus: 'CONNECTED', isHost: true, allowGuestControl: false, serverUrl: 'https://relay.example.com' }) === false &&
+    shouldRejoinRelayRoom(1, { roomId: 'P2P123', mode: 'P2P', connectionStatus: 'DISCONNECTED', isHost: true, allowGuestControl: false, serverUrl: 'P2P' }) === false &&
+    shouldRejoinRelayRoom(1, null) === false,
+  'FIX-01 執行期實測: shouldRejoinRelayRoom 精準覆蓋 RECONNECTING / DISCONNECTED / connectCount>1，且對 P2P、空狀態與首次正常連線不誤觸'
+);
+
+// FIX-01 執行期實測：keepAlive.ts 冷啟動等待 Hydration，不於未還原前誤清 Alarm
+const keepAliveModulePath = path.join(__dirname, 'dist_test/keepAlive.mjs');
+execSync(
+  `npx esbuild "${path.join(__dirname, 'src/background/modules/keepAlive.ts')}" --bundle --format=esm --outfile="${keepAliveModulePath}"`,
+  { stdio: 'pipe' }
+);
+const { handleKeepAliveAlarmTick } = await import(`file://${keepAliveModulePath.replace(/\\/g, '/')}`);
+
+const clearedAlarmNames = [];
+const prevChromeForAlarm = globalThis.chrome;
+let hydrationResolved = false;
+globalThis.chrome = {
+  storage: {
+    local: {
+      get: (_keys, cb) => {
+        setTimeout(() => {
+          hydrationResolved = true;
+          cb({
+            syncine_user_id: 'user_keepalive_test',
+            syncine_active_session: {
+              roomId: 'HOLD01',
+              mode: 'DEFAULT',
+              serverUrl: '',
+              isHost: true,
+              allowGuestControl: false,
+              connectionStatus: 'CONNECTED'
+            }
+          });
+        }, 15);
+      },
+      set: () => {},
+      remove: () => {}
+    }
+  },
+  alarms: {
+    clear: (name) => {
+      clearedAlarmNames.push(name);
+      return Promise.resolve(true);
+    },
+    get: (_name, cb) => cb && cb(null),
+    create: () => {}
+  }
+};
+try {
+  // SW 冷啟動時非同步還原活躍房間，handleKeepAliveAlarmTick 必須等待 Hydration 完成，絕不可誤清 Alarm
+  await handleKeepAliveAlarmTick();
+  assert(
+    hydrationResolved === true &&
+      clearedAlarmNames.length === 0 &&
+      keepAliveSrc.includes('await ensureHydrated()') &&
+      bgSrc.includes('initKeepAliveListeners(hydrateBackgroundSession)'),
+    'FIX-01 執行期實測: SW 冷啟動觸發 handleKeepAliveAlarmTick 必先等待 ensureSessionHydrated 完成，不誤清活躍房間 Alarm'
+  );
+} finally {
+  globalThis.chrome = prevChromeForAlarm;
+}
+
+// FIX-02 執行期實測：Offscreen PeerJSWebRTCManager close() 必重置 allowGuestControl，跨房不殘留權限
+const mgrPermReset = new PeerJSWebRTCManager(false);
+const permForwarded = [];
+const permHandlers = [];
+const prevChromeForPerm = globalThis.chrome;
+globalThis.chrome = {
+  runtime: {
+    sendMessage: (msg) => {
+      permForwarded.push(msg);
+      return Promise.resolve();
+    }
+  }
+};
+try {
+  mgrPermReset['role'] = 'HOST';
+  mgrPermReset.updatePermission(true);
+  assert(mgrPermReset['allowGuestControl'] === true, 'FIX-02 前置: updatePermission(true) 正確開啟觀眾控制權限');
+
+  mgrPermReset.close(false);
+  assert(
+    mgrPermReset['allowGuestControl'] === false,
+    'FIX-02 執行期實測: PeerJSWebRTCManager.close() 強制重置 allowGuestControl = false，杜絕跨房權限殘留'
+  );
+
+  // 模擬關房後重建新房且未開啟允許控制，驗證觀眾 PLAY 封包必被攔截
+  mgrPermReset['role'] = 'HOST';
+  const mockConn2 = {
+    peer: 'guest-peer-2',
+    open: true,
+    metadata: { userId: 'guest_u2' },
+    send: () => {},
+    close: () => {},
+    on: (evt, cb) => {
+      if (evt === 'data') permHandlers.push(cb);
+    },
+    once: () => {}
+  };
+  mgrPermReset['pendingRequests'].set('guest-peer-2', mockConn2);
+  mgrPermReset.approveJoinRequest('guest-peer-2', 'https://www.bilibili.com/video/BV1BdsR6SEfW?p=9');
+  permForwarded.length = 0;
+  permHandlers[0]({ action: 'PLAY', currentTime: 18, timestamp: Date.now(), paused: false });
+  assert(
+    permForwarded.length === 0 &&
+      offscreenSrc.includes('this.allowGuestControl = false;') &&
+      /manager\s*\.createRoom\(payload\.userId,\s*0,\s*Boolean\(payload\?\.allowGuestControl\)\)/.test(offscreenSrc) &&
+      bgSrc.includes('payload: { allowGuestControl: defaultAllowGuestControl }'),
+    'FIX-02 執行期實測: P2P 關房後以 allowGuestControl=false 重建新房，確實攔截未授權觀眾操作且 Background/Offscreen 雙向同步權限'
+  );
+} finally {
+  globalThis.chrome = prevChromeForPerm;
+}
+
+// P1-2 / FIX-03 執行期實測：Bilibili 新版 .video-pod / .pod-item / .video-sections-item 選集偵測與單片防誤觸
+const adaptersModulePath = path.join(__dirname, 'dist_test/adapters.mjs');
+execSync(
+  `npx esbuild "${path.join(__dirname, 'src/content/adapters/index.ts')}" --bundle --format=esm --outfile="${adaptersModulePath}"`,
+  { stdio: 'pipe' }
+);
+const { PLATFORM_ADAPTERS } = await import(`file://${adaptersModulePath.replace(/\\/g, '/')}`);
+const bilibiliAdapter = PLATFORM_ADAPTERS.find((a) => a.id === 'bilibili');
+assert(Boolean(bilibiliAdapter), 'FIX-03: 成功載入 Bilibili Platform Adapter 實例');
+
+assert(
+  matchPlaylistClickForHostname('www.bilibili.com', makeTargetWithClass(['.video-pod__item'])).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeTargetWithClass(['.pod-item'])).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeTargetWithClass(['.video-sections-item'])).matched === true &&
+    matchPlaylistClickForHostname('www.youtube.com', makeTargetWithClass(['.video-pod__item'])).matched === false &&
+    matchPlaylistClickForHostname('example.com', makeTargetWithClass(['.video-pod__item'])).matched === false,
+  'FIX-03 執行期實測: Bilibili 新版 .video-pod__item / .pod-item / .video-sections-item 點擊僅於 bilibili.com 觸發，絕不跨站誤觸'
+);
+
+const prevDoc = globalThis.document;
+try {
+  let mockMatchedSelector = '';
+  globalThis.document = {
+    querySelector: (sel) => (mockMatchedSelector && sel.includes(mockMatchedSelector) ? {} : null)
+  };
+  assert(
+    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1SingleVideo', search: '' }) === false,
+    'FIX-03 條件化守衛實測: Bilibili 獨立單部影片且無選集 DOM 容器時，isPlaylistSupported 嚴格回傳 false'
+  );
+  assert(
+    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1BdsR6SEfW', search: '?p=12' }) === true &&
+      bilibiliAdapter.isPlaylistSupported({ pathname: '/list/watchlater', search: '' }) === true &&
+      bilibiliAdapter.isPlaylistSupported({ pathname: '/bangumi/play/ep12345', search: '' }) === true,
+    'FIX-03 執行期實測: Bilibili 多分 P (?p=)、播放清單 (/list/) 與番劇 (/bangumi/play/) 路由皆正確識別支援連播'
+  );
+  mockMatchedSelector = '.video-pod';
+  assert(
+    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1BdsR6SEfW', search: '' }) === true,
+    'FIX-03 執行期實測: Bilibili 首頁無 ?p= 但存在新版 .video-pod 容器時，正確識別支援連播'
+  );
+} finally {
+  globalThis.document = prevDoc;
+}
+
 assert(
   popupSrc.includes('canSyncCurrentTab') &&
     popupSrc.includes('syncTabStatus') &&

@@ -241,9 +241,10 @@ export class PeerJSWebRTCManager {
   // ----------------------------------------------------
   // 1. 房主建房 (統一 6 碼邀請碼，可邀請多人，無人數上限)
   // ----------------------------------------------------
-  public createRoom(userId: string, idRetryCount: number = 0): Promise<{ roomId: string }> {
+  public createRoom(userId: string, idRetryCount: number = 0, allowGuestControl: boolean = false): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
       this.close(false);
+      this.allowGuestControl = Boolean(allowGuestControl);
       this.userId = userId;
       this.role = 'HOST';
       this.lastRole = 'HOST';
@@ -341,7 +342,7 @@ export class PeerJSWebRTCManager {
         console.error('[Syncine P2P Host] 信令伺服器錯誤:', err);
         this.logger.record('ERROR', `信令錯誤 (${err.type || 'unknown'})`, 'ERROR', { type: err.type, error: err.message });
         if (!isHostRoomOpened && err.type === 'unavailable-id' && idRetryCount < 5) {
-          this.createRoom(userId, idRetryCount + 1).then(resolve).catch(reject);
+          this.createRoom(userId, idRetryCount + 1, allowGuestControl).then(resolve).catch(reject);
         } else if (isHostRoomOpened && this.peer === peer) {
           this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', `房主 P2P 連線異常 (${err.type || 'unknown'})`);
         } else {
@@ -765,6 +766,7 @@ export class PeerJSWebRTCManager {
 
     this.role = null;
     this.roomId = '';
+    this.allowGuestControl = false;
     this.guestKnownMemberCount = 2;
     this.status = 'DISCONNECTED';
     if (emitStatus) {
@@ -785,7 +787,7 @@ if (isRuntimeContext && manager) {
     switch (type) {
       case 'OFFSCREEN_PEER_CREATE_ROOM':
         manager
-          .createRoom(payload.userId)
+          .createRoom(payload.userId, 0, Boolean(payload?.allowGuestControl))
           .then((res) => sendResponse({ success: true, ...res }))
           .catch((err) => sendResponse({ success: false, error: err.message }));
         return true;

@@ -57,7 +57,7 @@ const hydrateBackgroundSession = () =>
 hydrateBackgroundSession().then(() => {
   reinjectExistingVideoTabs();
 });
-initKeepAliveListeners();
+initKeepAliveListeners(hydrateBackgroundSession);
 
 if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
@@ -122,12 +122,10 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
           setRoomState(nextState);
           persistRoomSession(nextState);
           syncKeepAliveAlarm(true);
-          if (defaultAllowGuestControl) {
-            sendOffscreenMessage({
-              type: 'OFFSCREEN_UPDATE_PERMISSION',
-              payload: { allowGuestControl: true }
-            } as ExtensionMessage).catch(() => {});
-          }
+          sendOffscreenMessage({
+            type: 'OFFSCREEN_UPDATE_PERMISSION',
+            payload: { allowGuestControl: defaultAllowGuestControl }
+          } as ExtensionMessage).catch(() => {});
           broadcastToVideoTabs({
             type: 'CS_ROOM_STATE_CHANGED',
             payload: nextState

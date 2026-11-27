@@ -416,11 +416,11 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 由於 Chrome Manifest V3 的 Background Service Worker 會在不活動 30 秒後自動休眠，導致長連接中斷，AI 實作時必須包含以下**保活與工作階段還原機制**：
 
 1. **Port 長連接保活**：當任何支援的影片網頁開啟且套件啟用時，Content Script 必須與 Background Script 建立 `chrome.runtime.connect({ name: "syncine-keepalive" })` 通道。只要此通道維持開啟狀態，Service Worker 就不會進入休眠。
-2. **合規 Alarm 喚醒備援**：Background Script 僅於**活躍房間連線期間**註冊 `chrome.alarms`（週期 `periodInMinutes: 0.5`，符合 MV3 最小 0.5 分鐘規範），離開房間或連線結束後立即 `chrome.alarms.clear()`；觸發時執行本機連線狀態健康巡檢與重連補償（依賴 Socket.IO 內建 Engine.IO ping/pong，不向後端發送無接收端之冗餘自訂事件）。
+2. **合規 Alarm 喚醒備援**：Background Script 僅於**活躍房間連線期間**註冊 `chrome.alarms`（週期 `periodInMinutes: 0.5`，符合 MV3 最小 0.5 分鐘規範），離開房間或連線結束後立即 `chrome.alarms.clear()`；觸發時必須先 `await ensureSessionHydrated()` 完成本機工作階段還原後，再執行本機連線狀態健康巡檢與重連補償（依賴 Socket.IO 內建 Engine.IO ping/pong，不向後端發送無接收端之冗餘自訂事件），防止 SW 冷啟動時誤清保活定時器。
 3. **SW 喚醒非同步 Hydration 防競爭與全狀態持久化**：
-   - Service Worker 啟動時透過單例 `ensureSessionHydrated()` Promise 讀取 `chrome.storage.local` 還原房間狀態；所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_NAVIGATE_TO_ROOM_VIDEO`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）必須先 `await ensureSessionHydrated()`，且所有房內狀態異動（含權限切換與 P2P 連線狀態切換）均須呼叫 `persistRoomSession()` 持久化。
-   - **中繼模式喚醒自動核銷過期房間 (BS-01)**：當 Service Worker 喚醒還原中繼工作階段（一律進入 `connectionStatus === 'RECONNECTING'`）或斷線重連建立 Socket 連線時，**首次 `connect` 事件即必須維持 `connectionStatus = 'RECONNECTING'` 並主動發送 `JOIN_ROOM`（`isReconnecting: true`）核驗房間存活**（不可僅依 `connectCount > 1` 判斷，亦不可於收到 `JOIN_ROOM_SUCCESS` 前提前轉為 `'CONNECTED'` 避免出現短暫假連線綠燈）；僅於收到 `JOIN_ROOM_SUCCESS` 確認房間存活後才轉移為 `'CONNECTED'` 並持久化。當收到伺服器回傳 `ERR_ROOM_NOT_FOUND` 或 `ERR_ROOM_CLOSED`（包含 `GET_ROOM_MEMBER_COUNT` 查無房間時主動回傳之 `ERR_ROOM_NOT_FOUND`），客戶端必須立即完成「清空 `roomState` 記憶體與 `chrome.storage.local` → `syncKeepAliveAlarm(false)` → 清除 `memberCountSyncTimer` 定時器 → `disconnectSocket(false)` 斷開無效 Socket → 廣播重置 UI 回首頁」。
-   - 若還原之工作階段為 `P2P` 模式且底層 Peer 連線已隨休眠或斷網失效，應立即清理本地房間狀態並回到初始開房／入房畫面，避免房主誤以為仍在開房狀態。
+   - Service Worker 啟動時透過單例 `ensureSessionHydrated()` Promise 讀取 `chrome.storage.local` 還原房間狀態；所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_NAVIGATE_TO_ROOM_VIDEO`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）及 `chrome.alarms.onAlarm` 巡檢均必須先 `await ensureSessionHydrated()`，且所有房內狀態異動（含權限切換與 P2P 連線狀態切換）均須呼叫 `persistRoomSession()` 持久化。
+   - **中繼模式喚醒與斷線復連自動核銷 (BS-01)**：當 Service Worker 喚醒還原中繼工作階段（一律進入 `connectionStatus === 'RECONNECTING'`）或網路斷線後（`connectionStatus === 'DISCONNECTED'`）經由 `chrome.alarms`／Socket 重連新建連線時，**首次 `connect` 事件即必須維持 `connectionStatus = 'RECONNECTING'` 並主動發送 `JOIN_ROOM`（`isReconnecting: true`）核驗房間存活**（不可僅依 `connectCount > 1` 判斷，亦不可於收到 `JOIN_ROOM_SUCCESS` 前提前轉為 `'CONNECTED'` 避免出現短暫假連線綠燈或未入房假在線）；僅於收到 `JOIN_ROOM_SUCCESS` 確認房間存活後才轉移為 `'CONNECTED'` 並持久化。當收到伺服器回傳 `ERR_ROOM_NOT_FOUND` 或 `ERR_ROOM_CLOSED`（包含 `GET_ROOM_MEMBER_COUNT` 查無房間時主動回傳之 `ERR_ROOM_NOT_FOUND`），客戶端必須立即完成「清空 `roomState` 記憶體與 `chrome.storage.local` → `syncKeepAliveAlarm(false)` → 清除 `memberCountSyncTimer` 定時器 → `disconnectSocket(false)` 斷開無效 Socket → 廣播重置 UI 回首頁」。
+   - 若還原之工作階段為 `P2P` 模式且底層 Peer 連線已隨休眠或斷網失效，應立即清理本地房間狀態並回到初始開房／入房畫面，避免房主誤以為仍在開房狀態；同時 Offscreen Peer 管理器於 `close()` 與 `OFFSCREEN_PEER_CREATE_ROOM` 建房時皆須強制重置／同步 `allowGuestControl`，杜絕跨房權限殘留。
 
 ---
 
@@ -680,12 +680,12 @@ export interface NavigateToRoomVideoRes {
    - **主動捕捉 `chrome.runtime.lastError`**：於 `port.onDisconnect` 與後端訊息回呼中顯式存取 `lastError`，消除瀏覽器未捕捉異常警示。
 
 8. **中繼工作階段一致性與房內觀影互動體驗優化及業務驗收基準 (Relay Session Consistency & Watch UX Optimization - v2.11.1, BS-01 ~ BS-06)**：
-   - **BS-01（P0-1 中繼喚醒自動核銷）**：SW 喚醒還原中繼工作階段一律進入 `RECONNECTING`，首連即維持 `RECONNECTING` 並發送 `JOIN_ROOM (isReconnecting: true)` 核驗存活，僅於收到 `JOIN_ROOM_SUCCESS` 後才轉為 `CONNECTED` 並持久化；`GET_ROOM_MEMBER_COUNT` 查無房間時伺服器亦須回傳 `ERR_ROOM_NOT_FOUND`。收到 `ERR_ROOM_NOT_FOUND` / `ERR_ROOM_CLOSED` 後，須完成「清空記憶體與 storage → `syncKeepAliveAlarm(false)` → 清除定時器 → 斷開 Socket → 廣播重置 UI 回首頁」。
+   - **BS-01（P0-1 中繼喚醒與斷線復連自動核銷）**：SW 喚醒還原中繼工作階段（`RECONNECTING`）或斷線後（`DISCONNECTED`）經由 Alarm／重連新建連線時，首連皆須維持 `RECONNECTING` 並發送 `JOIN_ROOM (isReconnecting: true)` 核驗存活，僅於收到 `JOIN_ROOM_SUCCESS` 後才轉為 `CONNECTED` 並持久化；`chrome.alarms.onAlarm` 巡檢前必先等待 `ensureSessionHydrated()`；`GET_ROOM_MEMBER_COUNT` 查無房間時伺服器亦須回傳 `ERR_ROOM_NOT_FOUND`。收到 `ERR_ROOM_NOT_FOUND` / `ERR_ROOM_CLOSED` 後，須完成「清空記憶體與 storage → `syncKeepAliveAlarm(false)` → 清除定時器 → 斷開 Socket → 廣播重置 UI 回首頁」。
    - **BS-02（P0-3 同房同用戶唯一連線去重）**：同一房間內同一 `userId` 同時僅允許 1 條有效 `socketId`（Host 與 Guest 皆適用），置換不計入 `MAX_ROOM_MEMBERS` 上限阻擋，且被移除之舊 `socketId`（由伺服器主動移除 `room.members` 與 `socketToRoom` 並執行 `leave(room.roomId)`）後續斷線不可觸發寬限倒數或人數扣減。當發生同 `userId` 連線置換（`evictedSocketIds.length > 0`）時，略過 `MEMBER_JOINED` 廣播，僅維持 `MEMBER_COUNT_UPDATED` 校準與 `REQUEST_CURRENT_STATE`（若為 Guest）狀態拉取。**安全邊界**：未持有效 `resumeToken` 冒用 `hostUserId` 者強制降級為 Guest，絕不可踢除線上真房主。
    - **BS-03（P0-2 強制同步當前分頁回饋與冷卻）**：僅當房主停留在有效支援之 HTTP/HTTPS 影片播放頁（非 `isNonVideoBrowsePage`）時按鈕可用；不符條件時按鈕呈 `disabled` 並顯示引導文案。觸發 `BG_REDIRECT_ROOM` 成功後顯示「`同步中... → ✓ 已同步至房間（附純網域/集數摘要）`」並執行 **2 秒防連點冷卻**；失敗則即時解鎖並顯示標準 ReturnCode。
    - **BS-04（P1-1 房內目標影片展示與觀眾一鍵導航）**：房內面板僅顯示脫敏目標影片摘要（平台名/網域＋短 ID，嚴禁含 query token），未鎖定影片時顯示待機引導（「等待房主開啟影片分頁」）。僅當 `!isHost`、房間已鎖定有效影片、且觀眾 `getVideoIdentifier(activeTabUrl) !== getVideoIdentifier(roomState.currentUrl)` 時，顯示「前往房主目前的影片」按鈕；點擊僅執行 `BG_NAVIGATE_TO_ROOM_VIDEO` 本機白名單導航（經 `isUrlAllowed` + `verifyAndRedirect`），絕不廣播 `REDIRECT_ROOM`。
    - **BS-05（P1-2 Bilibili 新版選集連播補強）**：涵蓋 `/bangumi/play/`、`/list/`、`?p=` 及新版 `.video-pod` / `.base-video-sections-v1` 等選集結構；嚴格維持單部獨立影片不誤觸發房間跳轉守衛。
-   - **BS-06（P2-1 預設允許觀眾控制偏好與向下相容）**：建房分頁記憶 `syncine_default_allow_guest_control`（預設 `false`）；P2P 模式透過 `OFFSCREEN_UPDATE_PERMISSION` 同步，Relay 模式支援建房參數初始化且於舊版伺服器回傳 `false` 時自動補發 `TOGGLE_PERMISSION(true)`。
+   - **BS-06（P2-1 預設允許觀眾控制偏好與向下相容）**：建房分頁記憶 `syncine_default_allow_guest_control`（預設 `false`）；P2P 模式於 `close()` 重置 `allowGuestControl = false`，且於 `OFFSCREEN_PEER_CREATE_ROOM` 與 Background 雙向同步 `OFFSCREEN_UPDATE_PERMISSION`（含 `true` 與 `false`），Relay 模式支援建房參數初始化且於舊版伺服器回傳 `false` 時自動補發 `TOGGLE_PERMISSION(true)`。
 
 ---
 
