@@ -1601,6 +1601,407 @@ assert(
   'P2-1: 建房面板記憶 syncine_default_allow_guest_control 偏好並於建房時自動套用與向下相容補發 TOGGLE_PERMISSION'
 );
 
+// FIX-A 執行期實測：P2P 房主開啟預設允許觀眾控制時，JOIN_APPROVED 必須攜帶 allowGuestControl: true，且關閉時攜帶 false
+{
+  const prevChromeFixA = globalThis.chrome;
+  try {
+    globalThis.chrome = {
+      runtime: { sendMessage: () => Promise.resolve() }
+    };
+    const mgrFixA = new PeerJSWebRTCManager(false);
+    mgrFixA.updatePermission(true);
+    const sentPayloadsTrue = [];
+    const mockConnAllowTrue = {
+      peer: 'guest-peer-allow-true',
+      open: true,
+      metadata: { userId: 'guest_allow_true' },
+      send: (msg) => sentPayloadsTrue.push(msg),
+      close: () => {},
+      on: () => {},
+      once: () => {}
+    };
+    mgrFixA['pendingRequests'].set('guest-peer-allow-true', mockConnAllowTrue);
+    mgrFixA.approveJoinRequest('guest-peer-allow-true', 'https://ani.gamer.com.tw/animeVideo.php?sn=8786');
+
+    const approvedMsgTrue = sentPayloadsTrue.find((m) => m?.type === 'JOIN_APPROVED');
+    assert(
+      Boolean(approvedMsgTrue) && approvedMsgTrue.allowGuestControl === true,
+      'FIX-A 執行期實測: P2P 房主開啟觀眾控制時，JOIN_APPROVED 確實攜帶 allowGuestControl: true'
+    );
+
+    mgrFixA.updatePermission(false);
+    const sentPayloadsFalse = [];
+    const mockConnAllowFalse = {
+      peer: 'guest-peer-allow-false',
+      open: true,
+      metadata: { userId: 'guest_allow_false' },
+      send: (msg) => sentPayloadsFalse.push(msg),
+      close: () => {},
+      on: () => {},
+      once: () => {}
+    };
+    mgrFixA['pendingRequests'].set('guest-peer-allow-false', mockConnAllowFalse);
+    mgrFixA.approveJoinRequest('guest-peer-allow-false', 'https://ani.gamer.com.tw/animeVideo.php?sn=8786');
+
+    const approvedMsgFalse = sentPayloadsFalse.find((m) => m?.type === 'JOIN_APPROVED');
+    assert(
+      Boolean(approvedMsgFalse) && approvedMsgFalse.allowGuestControl === false,
+      'FIX-A 執行期實測: P2P 房主關閉觀眾控制時，JOIN_APPROVED 確實攜帶 allowGuestControl: false'
+    );
+    assert(
+      offscreenSrc.includes('allowGuestControl: Boolean(data.allowGuestControl)') &&
+        bgSrc.includes("typeof payload?.allowGuestControl === 'boolean'"),
+      'FIX-A: Offscreen 觀眾端與 Background BG_P2P_GUEST_APPROVED 完整銜接初始觀眾控制權限'
+    );
+  } finally {
+    globalThis.chrome = prevChromeFixA;
+  }
+}
+
+// FIX-B 靜態與通道衛生驗證：Offscreen 非匹配訊息回傳 false，Content Script 單向送訊採安全 Promise 捕捉
+assert(
+  offscreenSrc.includes('default:') &&
+    offscreenSrc.includes('return false;') &&
+    contentSrc.includes('function safeSendRuntimeMessage'),
+  'FIX-B: Offscreen onMessage 對非同步外之訊息回傳 false 且 syncEngine 統一使用 safeSendRuntimeMessage 防止 MV3 通道未捕獲錯誤'
+);
+
+// FIX-C 多視窗跳轉與一鍵導航驗證：redirector 使用 lastFocusedWindow 查詢、聚焦視窗與降級建頁
+assert(
+  bgSrc.includes('lastFocusedWindow: true') &&
+    bgSrc.includes('chrome.windows?.update') &&
+    bgSrc.includes('await verifyAndRedirect(cleanTarget)') &&
+    !bgSrc.includes('(t as any).lastFocusedWindow'),
+  'FIX-C: verifyAndRedirect 修復多視窗焦點查詢、切頁聚焦與降級新建分頁，並於 BG_NAVIGATE_TO_ROOM_VIDEO 等待導航結果'
+);
+
+// FIX-D 執行期實測：巴哈姆特動畫瘋 Edge 追蹤防護廣告報錯殘留 vjs-ad-playing 時不誤判封鎖正片同步
+{
+  const bahamutAdapter = PLATFORM_ADAPTERS.find((a) => a.id === 'bahamut');
+  assert(
+    Boolean(bahamutAdapter) && bahamutAdapter.enablePlayCaptureLock === true,
+    'FIX-D: bahamutAdapter 已啟用 enablePlayCaptureLock 確保正片切換即時鎖定'
+  );
+
+  const prevDocFixD = globalThis.document;
+  const prevWinFixD = globalThis.window;
+  try {
+    // 情境 1：Edge 追蹤防護擋廣告導致 #ani_video 殘留 vjs-ad-playing，但主正片已正常載入並播放中 -> isAdPlaying 必為 false
+    globalThis.document = {
+      getElementById: (id) => {
+        if (id === 'ani_video') {
+          return { classList: { contains: (c) => c === 'vjs-ad-playing' } };
+        }
+        if (id === 'ani_video_html5_api') {
+          return { paused: false, readyState: 4, currentSrc: 'blob:https://ani.gamer.com.tw/main-stream', getAttribute: () => null };
+        }
+        return null;
+      },
+      querySelector: () => null
+    };
+    globalThis.window = { getComputedStyle: () => ({ display: 'none', visibility: 'hidden' }) };
+    assert(
+      bahamutAdapter.isAdPlaying() === false,
+      'FIX-D 執行期實測: 巴哈姆特動畫瘋殘留 vjs-ad-playing 但主正片已播放時，isAdPlaying 回傳 false 絕不封鎖同步'
+    );
+
+    // 情境 2：真實 IMA 廣告正在可見播放 -> isAdPlaying 必為 true（維持廣告隔離保護）
+    globalThis.document = {
+      getElementById: () => null,
+      querySelector: (sel) =>
+        sel === '.ima-ad-container video' ? { paused: false, offsetWidth: 640, offsetHeight: 360 } : null
+    };
+    assert(
+      bahamutAdapter.isAdPlaying() === true,
+      'FIX-D 執行期實測: 巴哈姆特動畫瘋真實 IMA 廣告播放中，isAdPlaying 維持回傳 true 隔離廣告干擾'
+    );
+  } finally {
+    globalThis.document = prevDocFixD;
+    globalThis.window = prevWinFixD;
+  }
+}
+
+// BS-08 執行期實測：P2P 房主主動優雅退房必廣播 ROOM_CLOSED、不觸發自身異常斷線，且拒絕觀眾偽造 ROOM_CLOSED
+{
+  const prevChromeBS08 = globalThis.chrome;
+  try {
+    const emittedRuntimeMsgs = [];
+    globalThis.chrome = {
+      runtime: {
+        sendMessage: (msg) => {
+          emittedRuntimeMsgs.push(msg);
+          return Promise.resolve();
+        }
+      }
+    };
+
+    const hostMgr = new PeerJSWebRTCManager(false);
+    hostMgr['role'] = 'HOST';
+    hostMgr['roomId'] = 'LEAVE1';
+    const sentToActive = [];
+    const sentToPending = [];
+    let hostPeerDestroyed = false;
+
+    const activeConn = {
+      peer: 'guest-active-1',
+      open: true,
+      metadata: { userId: 'u_active_1' },
+      send: (m) => sentToActive.push(m),
+      close: () => {},
+      on: () => {},
+      once: () => {}
+    };
+    const pendingConn = {
+      peer: 'guest-pending-1',
+      open: true,
+      metadata: { userId: 'u_pending_1' },
+      send: (m) => sentToPending.push(m),
+      close: () => {},
+      on: () => {},
+      once: () => {}
+    };
+
+    const guestDataHandlers = [];
+    activeConn.on = (evt, cb) => {
+      if (evt === 'data') guestDataHandlers.push(cb);
+    };
+    hostMgr['pendingRequests'].set('guest-active-1', activeConn);
+    hostMgr.approveJoinRequest('guest-active-1', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    hostMgr['pendingRequests'].set('guest-pending-1', pendingConn);
+    hostMgr['peer'] = {
+      destroy: () => {
+        hostPeerDestroyed = true;
+      }
+    };
+
+    // 資安邊界：觀眾嘗試偽造 ROOM_CLOSED，房主必須忽略
+    guestDataHandlers[0]({ type: 'ROOM_CLOSED' });
+    assert(
+      hostMgr['role'] === 'HOST' && hostMgr['activeConnections'].has('guest-active-1'),
+      'BS-08 資安實測: 觀眾偽造 ROOM_CLOSED 封包被房主嚴格阻絕，不影響房主房間狀態'
+    );
+
+    emittedRuntimeMsgs.length = 0;
+    await hostMgr.leaveRoomGracefully();
+
+    const activeGotClosed = sentToActive.some((m) => m?.type === 'ROOM_CLOSED' && m?.reason === 'HOST_LEFT');
+    const pendingGotClosed = sentToPending.some((m) => m?.type === 'ROOM_CLOSED' && m?.reason === 'HOST_LEFT');
+    const selfErrored = emittedRuntimeMsgs.some((m) => m?.type === 'CS_CONNECTION_STATUS_CHANGED');
+    assert(
+      activeGotClosed && pendingGotClosed && hostPeerDestroyed && !selfErrored,
+      'BS-08 執行期實測: 房主呼叫 leaveRoomGracefully() 同時通知已入房與待審核觀眾 ROOM_CLOSED，且自身絕不誤觸 ERR_P2P_CONNECTION_LOST'
+    );
+
+    // 觀眾主動退房實測：發送 GUEST_LEFT 且不觸發自身異常斷線
+    const guestMgr = new PeerJSWebRTCManager(false);
+    guestMgr['role'] = 'GUEST';
+    const guestSentToHost = [];
+    let guestClosed = false;
+    guestMgr['guestConnection'] = {
+      open: true,
+      send: (m) => guestSentToHost.push(m),
+      close: () => {
+        guestClosed = true;
+      }
+    };
+    emittedRuntimeMsgs.length = 0;
+    await guestMgr.leaveRoomGracefully();
+    assert(
+      guestSentToHost.some((m) => m?.type === 'GUEST_LEFT') &&
+        guestClosed &&
+        !emittedRuntimeMsgs.some((m) => m?.type === 'CS_CONNECTION_STATUS_CHANGED'),
+      'BS-08 執行期實測: 觀眾呼叫 leaveRoomGracefully() 主動送出 GUEST_LEFT 通知房主並平順退房，絕不觸發異常回報'
+    );
+
+    assert(
+      bgSrc.includes('payload: { graceful: true }') &&
+        offscreenSrc.includes("data?.type === 'ROOM_CLOSED'") &&
+        offscreenSrc.includes("code: 'ERR_ROOM_CLOSED'"),
+      'BS-08: Background BG_LEAVE_ROOM 等待優雅退房完成再關閉 Offscreen，且觀眾端收到 ROOM_CLOSED 轉為非異常提示 ERR_ROOM_CLOSED'
+    );
+
+    // 規格 4.2.3：P2P 星狀拓撲房主權威單調定序 (roomStateSeq)、過期心跳丟棄、SYNC_SEQ_ACK 與單播初始化測試
+    const seqHostMgr = new PeerJSWebRTCManager(false);
+    seqHostMgr['role'] = 'HOST';
+    seqHostMgr['roomId'] = 'P2PSEQ';
+    seqHostMgr['allowGuestControl'] = true;
+
+    const sentToGuestA = [];
+    const sentToGuestB = [];
+    const guestADataCbs = [];
+    const connGuestA = {
+      peer: 'p2p-guest-a',
+      open: true,
+      metadata: { userId: 'u_guest_a' },
+      send: (m) => sentToGuestA.push(m),
+      close: () => {},
+      on: (evt, cb) => {
+        if (evt === 'data') guestADataCbs.push(cb);
+      },
+      once: () => {}
+    };
+    const connGuestB = {
+      peer: 'p2p-guest-b',
+      open: true,
+      metadata: { userId: 'u_guest_b' },
+      send: (m) => sentToGuestB.push(m),
+      close: () => {},
+      on: () => {},
+      once: () => {}
+    };
+
+    seqHostMgr['pendingRequests'].set('p2p-guest-a', connGuestA);
+    seqHostMgr.approveJoinRequest('p2p-guest-a', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    seqHostMgr['pendingRequests'].set('p2p-guest-b', connGuestB);
+    seqHostMgr.approveJoinRequest('p2p-guest-b', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+
+    sentToGuestA.length = 0;
+    sentToGuestB.length = 0;
+    emittedRuntimeMsgs.length = 0;
+
+    // 1. 觀眾 A 跳轉到 20 分 (1200s, seq=0)：房主應遞增 roomStateSeq=1、送 SYNC_SEQ_ACK 給觀眾 A、轉發 seq=1 給房主與觀眾 B
+    guestADataCbs[0]({ action: 'SEEK', currentTime: 1200, paused: false, timestamp: Date.now(), seq: 0 });
+    const hostGotSeekSeq1 = emittedRuntimeMsgs.some(
+      (m) => m?.type === 'OFFSCREEN_DATA_RECEIVED' && m?.payload?.action === 'SEEK' && m?.payload?.currentTime === 1200 && m?.payload?.seq === 1
+    );
+    const guestAGotAck1 = sentToGuestA.some(
+      (m) => m?.type === 'SYNC_SEQ_ACK' && m?.seq === 1 && m?.currentTime === 1200
+    );
+    const guestBGotSeekSeq1 = sentToGuestB.some(
+      (m) => m?.action === 'SEEK' && m?.currentTime === 1200 && m?.seq === 1
+    );
+    assert(
+      hostGotSeekSeq1 && guestAGotAck1 && guestBGotSeekSeq1 && seqHostMgr['roomStateSeq'] === 1,
+      'P2P 防震盪實測: 觀眾 A 主動 SEEK(1200s) 遞增房主 roomStateSeq=1，單播 SYNC_SEQ_ACK 給 A 並廣播 seq=1 給房主與觀眾 B'
+    );
+
+    // 2. 房主本機在消化 seq=1 前送出舊心跳 (10 分 600s, seq=0 < 1)：Offscreen 必須直接靜默丟棄，不可發給觀眾 A/B
+    sentToGuestA.length = 0;
+    sentToGuestB.length = 0;
+    seqHostMgr.sendData({ action: 'HEARTBEAT', currentTime: 600, paused: false, timestamp: Date.now(), seq: 0 });
+    assert(
+      sentToGuestA.length === 0 && sentToGuestB.length === 0,
+      'P2P 防震盪實測: 房主過期舊心跳 (seq=0 < roomStateSeq=1) 在 Offscreen 直接被丟棄，絕不拉回觀眾進度'
+    );
+
+    // 3. 房主消化後送出新心跳 (seq=1)：正常轉發且不遞增 roomStateSeq
+    seqHostMgr.sendData({ action: 'HEARTBEAT', currentTime: 1201, paused: false, timestamp: Date.now(), seq: 1 });
+    assert(
+      sentToGuestA.some((m) => m?.action === 'HEARTBEAT' && m?.seq === 1) && seqHostMgr['roomStateSeq'] === 1,
+      'P2P 防震盪實測: 房主最新心跳 (seq=1) 正常轉發且維持 roomStateSeq=1'
+    );
+
+    // 4. 單播初始化回覆 (targetPeerId='p2p-guest-b')：僅送給 B 且不遞增 roomStateSeq
+    sentToGuestA.length = 0;
+    sentToGuestB.length = 0;
+    seqHostMgr.sendData({ action: 'PLAY', currentTime: 1202, paused: false, timestamp: Date.now() }, 'p2p-guest-b');
+    assert(
+      sentToGuestA.length === 0 &&
+        sentToGuestB.some((m) => m?.action === 'PLAY' && m?.currentTime === 1202 && m?.seq === 1) &&
+        seqHostMgr['roomStateSeq'] === 1,
+      'P2P 防震盪實測: P2P 單播初始化同步僅送達目標觀眾且不遞增 roomStateSeq'
+    );
+
+    // 5. 房主主動 SEEK(1500s)：遞增 roomStateSeq=2、廣播給全體觀眾並發送 SYNC_SEQ_ACK(2) 給房主 Background
+    sentToGuestA.length = 0;
+    emittedRuntimeMsgs.length = 0;
+    seqHostMgr.sendData({ action: 'SEEK', currentTime: 1500, paused: false, timestamp: Date.now(), seq: 1 });
+    assert(
+      seqHostMgr['roomStateSeq'] === 2 &&
+        sentToGuestA.some((m) => m?.action === 'SEEK' && m?.currentTime === 1500 && m?.seq === 2) &&
+        emittedRuntimeMsgs.some((m) => m?.type === 'OFFSCREEN_DATA_RECEIVED' && m?.payload?.type === 'SYNC_SEQ_ACK' && m?.payload?.seq === 2),
+      'P2P 防震盪實測: 房主主動 SEEK(1500s) 遞增 roomStateSeq=2，廣播給觀眾並回傳 SYNC_SEQ_ACK 給房主本機'
+    );
+    seqHostMgr.close(false);
+    assert(
+      seqHostMgr['roomStateSeq'] === 0,
+      'P2P 防震盪實測: close() 離房後 roomStateSeq 正確歸零，不殘留至下一間房'
+    );
+  } finally {
+    globalThis.chrome = prevChromeBS08;
+  }
+}
+
+// BS-09 執行期實測：chrome.storage.session 遷移、3 分鐘 TTL 過期核銷、最後視窗關閉自動退房與喚醒復連逾時放棄
+{
+  const sessionModulePath = path.join(__dirname, 'dist_test/session.mjs');
+  execSync(
+    `npx esbuild "${path.join(__dirname, 'src/background/modules/session.ts')}" --bundle --format=esm --outfile="${sessionModulePath}"`,
+    { stdio: 'pipe' }
+  );
+  const {
+    SESSION_STORAGE_KEY,
+    SESSION_STALE_TTL_MS,
+    isSessionStale,
+    touchRoomSessionActivity,
+    persistRoomSession
+  } = await import(`file://${sessionModulePath.replace(/\\/g, '/')}`);
+
+  const now = Date.now();
+  assert(
+    SESSION_STALE_TTL_MS === 180000 &&
+      isSessionStale({ roomId: 'FRESH1', isHost: true, allowGuestControl: false, serverUrl: 'https://syncine.fly.dev', lastActiveAt: now - 60000 }, now) === false &&
+      isSessionStale({ roomId: 'STALE1', isHost: true, allowGuestControl: false, serverUrl: 'https://syncine.fly.dev', lastActiveAt: now - 240000 }, now) === true,
+    'BS-09 執行期實測: isSessionStale 嚴格於 3 分鐘 (180s) TTL 內保留正常回魂、逾時判定為過期幽靈工作階段'
+  );
+
+  const disconnState = {
+    roomId: 'DISC01',
+    isHost: false,
+    allowGuestControl: false,
+    serverUrl: 'https://syncine.fly.dev',
+    connectionStatus: 'DISCONNECTED',
+    lastActiveAt: now - 120000
+  };
+  touchRoomSessionActivity(disconnState);
+  assert(
+    disconnState.lastActiveAt === now - 120000,
+    'BS-09 執行期實測: 斷線／重連期間 touchRoomSessionActivity 絕不刷新 lastActiveAt 延長壽命'
+  );
+
+  const prevChromeBS09 = globalThis.chrome;
+  const sessionWritten = {};
+  const localRemoved = [];
+  try {
+    globalThis.chrome = {
+      storage: {
+        session: {
+          set: (obj) => Object.assign(sessionWritten, obj),
+          remove: (keys) => keys.forEach((k) => delete sessionWritten[k])
+        },
+        local: {
+          set: () => {},
+          remove: (keys) => localRemoved.push(...keys)
+        }
+      }
+    };
+    persistRoomSession({
+      roomId: 'SESS01',
+      isHost: true,
+      allowGuestControl: false,
+      serverUrl: 'https://syncine.fly.dev',
+      mode: 'DEFAULT',
+      connectionStatus: 'CONNECTED'
+    });
+    assert(
+      Boolean(sessionWritten[SESSION_STORAGE_KEY]) &&
+        typeof sessionWritten[SESSION_STORAGE_KEY].lastActiveAt === 'number' &&
+        localRemoved.includes(SESSION_STORAGE_KEY),
+      'BS-09 執行期實測: persistRoomSession 將活躍工作階段寫入 chrome.storage.session 並主動清除舊版 local 磁碟殘留'
+    );
+  } finally {
+    globalThis.chrome = prevChromeBS09;
+  }
+
+  assert(
+    bgSrc.includes('chrome.runtime?.onStartup') &&
+      bgSrc.includes('chrome.windows?.onRemoved') &&
+      bgSrc.includes('hasOffscreenDocument()') &&
+      bgSrc.includes('REJOIN_VERIFY_TIMEOUT_MS = 8000'),
+    'BS-09: 四層防護齊備（onStartup 冷啟動清理、windows.onRemoved 最後視窗自動退房、P2P Offscreen 實況探測與 8 秒喚醒核驗逾時放棄）'
+  );
+}
+
 // ----------------------------------------------------
 // 總結報告
 // ----------------------------------------------------

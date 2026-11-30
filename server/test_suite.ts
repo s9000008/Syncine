@@ -6,7 +6,7 @@ import { Server, Socket } from 'socket.io';
 import { RoomManager } from './src/roomManager';
 import { RateLimiter } from './src/rateLimiter';
 import { validateSyncData } from './src/types';
-import { isServerUrlAllowed } from './src/platforms';
+import { getActivePlatforms, getBetaPlatforms, getVerifiedPlatforms, isServerUrlAllowed } from './src/platforms';
 import { sanitizeLog } from './src/utils';
 import { io as ClientSocket, Socket as ClientSocketType } from '../extension/node_modules/socket.io-client';
 
@@ -437,6 +437,99 @@ async function runAllTests() {
     capMgr.handleDisconnect('s2', undefined, true);
 
     assert(isServerUrlAllowed('http://www.youtube.com/watch?v=dQw4w9WgXcQ') === false, '伺服器嚴格拒絕明文 http:// YouTube 網址');
+
+    const activePlatforms = getActivePlatforms();
+    const verifiedIds = getVerifiedPlatforms().map((p) => p.id).sort();
+    const expectedVerifiedIds = ['bilibili', 'gamer', 'netflix', 'twitch', 'vimeo', 'youtube'];
+    const betaPlatforms = getBetaPlatforms();
+    assert(
+      activePlatforms.length === 18 &&
+        verifiedIds.length === 6 &&
+        JSON.stringify(verifiedIds) === JSON.stringify(expectedVerifiedIds) &&
+        betaPlatforms.length === 12,
+      'PLATFORM_REGISTRY 支援分級正確區分 6 個正式驗證 (VERIFIED) 與 12 個實驗性 (BETA) 平台'
+    );
+
+    // 規格 4.2.3：中繼伺服器防乒乓震盪權威單調定序 (applySyncSequence & validateSyncData.seq)
+    const seqValid = validateSyncData({ action: 'SEEK', currentTime: 1200, timestamp: Date.now(), seq: 5 }, false);
+    const seqNeg = validateSyncData({ action: 'SEEK', currentTime: 1200, timestamp: Date.now(), seq: -1 }, false);
+    const seqFloat = validateSyncData({ action: 'SEEK', currentTime: 1200, timestamp: Date.now(), seq: 1.5 }, false);
+    assert(
+      seqValid !== null && seqValid.seq === 5 && seqNeg === null && seqFloat === null,
+      'validateSyncData 嚴格校驗選填 seq 為非負整數並攔截負數/浮點數偽造'
+    );
+
+    const seqMgr = new RoomManager();
+    const seqRoom = seqMgr.createRoom('host-sock', 'host-u', 'https://www.youtube.com/watch?v=seqtest1', false, 'DEFAULT', 'zh-TW', true);
+    seqMgr.joinRoom(seqRoom.roomId, 'guest-sock', 'guest-u');
+    const t0 = 1_700_000_000_000;
+
+    // 1. 觀眾跳轉至 20 分 (1200s)：權威序號 0 -> 1，要求回傳 SYNC_SEQ_ACK
+    const guestSeekSeq = seqMgr.applySyncSequence(
+      seqRoom,
+      'guest-sock',
+      { action: 'SEEK', currentTime: 1200, timestamp: t0, seq: 0 },
+      false,
+      t0
+    );
+    assert(
+      guestSeekSeq.forward === true && guestSeekSeq.seq === 1 && guestSeekSeq.shouldAck === true && seqRoom.stateSeq === 1,
+      '中繼防震盪: 觀眾主動 SEEK(1200s) 遞增 room.stateSeq=1 並要求回傳 SYNC_SEQ_ACK'
+    );
+
+    // 2. 房主飛行中舊心跳 (10 分 600s, seq=0 < 1) 抵達：伺服器直接靜默丟棄
+    const staleHostHb = seqMgr.applySyncSequence(
+      seqRoom,
+      'host-sock',
+      { action: 'HEARTBEAT', currentTime: 600, timestamp: t0 + 100, paused: false, seq: 0 },
+      false,
+      t0 + 100
+    );
+    assert(
+      staleHostHb.forward === false && staleHostHb.seq === 1,
+      '中繼防震盪: 房主過期舊心跳 (seq=0 < room.stateSeq=1) 於伺服器端直接靜默丟棄，絕不拉回觀眾'
+    );
+
+    // 3. 舊版無 seq 房主心跳於觀眾操作 2.5s 內抵達：同樣攔截丟棄
+    const legacyStaleHb = seqMgr.applySyncSequence(
+      seqRoom,
+      'host-sock',
+      { action: 'HEARTBEAT', currentTime: 600, timestamp: t0 + 500, paused: false },
+      false,
+      t0 + 500
+    );
+    assert(
+      legacyStaleHb.forward === false,
+      '中繼防震盪: 無 seq 舊版房主於觀眾操作 2.5 秒內送出之舊心跳正確被靜默丟棄'
+    );
+
+    // 4. 房主消化 seq=1 後送出新心跳 (seq=1)：正常放行且不遞增 stateSeq
+    const freshHostHb = seqMgr.applySyncSequence(
+      seqRoom,
+      'host-sock',
+      { action: 'HEARTBEAT', currentTime: 1201, timestamp: t0 + 3000, paused: false, seq: 1 },
+      false,
+      t0 + 3000
+    );
+    assert(
+      freshHostHb.forward === true && freshHostHb.seq === 1 && freshHostHb.shouldAck === false && seqRoom.stateSeq === 1,
+      '中繼防震盪: 房主同步至 seq=1 後之最新心跳正常放行且維持 stateSeq=1'
+    );
+
+    // 5. 單播初始化回覆 (isUnicastInit=true)：不遞增 stateSeq 亦不發 ACK
+    const initReplySeq = seqMgr.applySyncSequence(
+      seqRoom,
+      'host-sock',
+      { action: 'PLAY', currentTime: 1202, timestamp: t0 + 3500, paused: false },
+      true,
+      t0 + 3500
+    );
+    assert(
+      initReplySeq.forward === true && initReplySeq.seq === 1 && initReplySeq.shouldAck === false && seqRoom.stateSeq === 1,
+      '中繼防震盪: 單播初始化同步附帶現行 stateSeq 且不干擾全域序號'
+    );
+    seqMgr.handleDisconnect('host-sock', undefined, true);
+    seqMgr.handleDisconnect('guest-sock', undefined, true);
 
     const sharedDir = path.resolve(__dirname, '../shared');
     const localSharedDir = path.resolve(__dirname, './src/shared');

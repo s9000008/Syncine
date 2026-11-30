@@ -25,6 +25,7 @@ export type SyncineEvent =
   | 'REQUEST_CURRENT_STATE'
   | 'REQUEST_INIT_SYNC'
   | 'SYNC_STATE'
+  | 'SYNC_SEQ_ACK'
   | 'REDIRECT_ROOM'
   | 'TOGGLE_PERMISSION'
   | 'GET_ROOM_MEMBER_COUNT'
@@ -42,6 +43,15 @@ export interface SyncData {
   paused?: boolean;
   playbackRate?: number;
   videoUrl?: string;
+  seq?: number;
+}
+
+export interface SyncSeqAckMsg {
+  roomId?: string;
+  seq: number;
+  action?: 'PLAY' | 'PAUSE' | 'SEEK';
+  currentTime?: number;
+  paused?: boolean;
 }
 
 export interface JoinRequest {
@@ -90,6 +100,7 @@ export interface RoomStateInfo {
   guestAwaitingApproval?: boolean;
   resumeToken?: string;
   playbackConflict?: PlaybackConflictState;
+  lastActiveAt?: number;
 }
 
 // ====================================================
@@ -113,6 +124,9 @@ export interface RoomState {
   allowGuestControl: boolean;
   isSelfHosted: boolean;
   mode: ConnectionMode;
+  stateSeq: number;
+  lastActiveActionAt?: number;
+  lastActiveActionSocketId?: string;
   members: Map<string, RoomMember>;
   hostDisconnectTimer?: ReturnType<typeof setTimeout>;
   emptyRoomTimer?: ReturnType<typeof setTimeout>;
@@ -195,8 +209,11 @@ export type P2PDataMessage =
   | { type: 'REQUEST_INIT_SYNC' }
   | { type: 'REQUEST_CURRENT_STATE' }
   | { type: 'SYNC_STATE'; data: SyncData }
+  | { type: 'SYNC_SEQ_ACK'; seq: number; action?: 'PLAY' | 'PAUSE' | 'SEEK'; currentTime?: number; paused?: boolean }
   | { type: 'REDIRECT_ROOM'; targetUrl: string }
   | { type: 'TOGGLE_PERMISSION'; allowGuestControl: boolean }
+  | { type: 'ROOM_CLOSED'; reason?: 'HOST_LEFT' }
+  | { type: 'GUEST_LEFT' }
   | { type: 'MEMBER_COUNT_UPDATE'; count: number };
 
 // Content Script <-> Background <-> Offscreen 通訊 payload（已清理廢棄 serverless/old-P2P 訊息）
@@ -213,6 +230,7 @@ export interface ExtensionMessage {
     | 'BG_REJECT_JOIN_REQUEST'
     | 'BG_REQUEST_INIT_SYNC'
     | 'CS_SYNC_RECEIVED'
+    | 'CS_SYNC_SEQ_ACK'
     | 'CS_REDIRECT_RECEIVED'
     | 'CS_PERMISSION_UPDATED'
     | 'CS_ROOM_STATE_CHANGED'
@@ -239,6 +257,7 @@ export interface ExtensionMessage {
     | 'BG_DISMISS_PLAYBACK_CONFLICT'
     | 'OFFSCREEN_GET_DIAGNOSTIC';
   payload?: any;
+  targetPeerId?: string;
 }
 
 export interface P2PLogEvent {
@@ -346,6 +365,18 @@ export function validateSyncData(raw: unknown, isHost: boolean): SyncData | null
     ) {
       clean.videoUrl = getCanonicalVideoUrl(obj.videoUrl);
     }
+  }
+
+  if (obj.seq !== undefined) {
+    if (
+      typeof obj.seq !== 'number' ||
+      !Number.isInteger(obj.seq) ||
+      obj.seq < 0 ||
+      obj.seq > Number.MAX_SAFE_INTEGER
+    ) {
+      return null;
+    }
+    clean.seq = obj.seq;
   }
 
   return clean;

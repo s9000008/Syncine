@@ -22,11 +22,13 @@ import {
   getCandidatesUnlocked,
   getRoomState,
   getUserId,
+  isSessionStale,
   persistRoomSession,
-  setRoomState
+  setRoomState,
+  touchRoomSessionActivity
 } from './modules/session';
 import { clearBadgeAndResetSession, initKeepAliveListeners, syncKeepAliveAlarm } from './modules/keepAlive';
-import { closeOffscreenDocument, ensureOffscreenDocument, sendOffscreenMessage } from './modules/offscreenManager';
+import { closeOffscreenDocument, hasOffscreenDocument, sendOffscreenMessage } from './modules/offscreenManager';
 import {
   broadcastRoomState,
   broadcastToVideoTabs,
@@ -41,13 +43,44 @@ import { disconnectSocket, getSocket, initSocketConnection } from './modules/soc
 export { HOST_WHITELIST };
 export { isUrlAllowed, verifyAndRedirect };
 
+function performGracefulLeave(): void {
+  const activeRoom = getRoomState();
+  const wasP2P = activeRoom?.mode === 'P2P';
+  disconnectSocket(true);
+  clearBadgeAndResetSession(true);
+
+  if (wasP2P) {
+    // 等待 Offscreen 完成 ROOM_CLOSED / GUEST_LEFT 優雅通知並沖刷 DataChannel 後再關閉 Offscreen Document
+    const gracefulClosePromise = chrome.runtime
+      .sendMessage({
+        type: 'OFFSCREEN_CLOSE_P2P',
+        payload: { graceful: true }
+      } as ExtensionMessage)
+      .catch(() => {});
+    const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 400));
+    Promise.race([gracefulClosePromise, timeoutPromise]).finally(() => {
+      closeOffscreenDocument().catch(() => {});
+    });
+  } else {
+    closeOffscreenDocument().catch(() => {});
+  }
+}
+
 const hydrateBackgroundSession = () =>
   ensureSessionHydrated({
     onRelaySessionRestored: (saved) => {
       syncKeepAliveAlarm(true);
       if (saved.serverUrl) {
         initSocketConnection(saved.serverUrl).catch((err) => {
-          console.warn('[Background] 自動恢復工作階段連線失敗:', sanitizeLog(err?.message || err));
+          console.warn(
+            '[Background] 喚醒恢復舊中繼工作階段連線失敗，自動放棄並靜默清理:',
+            sanitizeLog(err?.message || err)
+          );
+          const latest = getRoomState();
+          if (latest && latest.roomId === saved.roomId && latest.connectionStatus !== 'CONNECTED') {
+            disconnectSocket(false);
+            clearBadgeAndResetSession(true);
+          }
         });
       }
     }
@@ -63,6 +96,28 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
     hydrateBackgroundSession().then(() => {
       reinjectExistingVideoTabs();
+    });
+  });
+}
+
+// 瀏覽器冷啟動：強制清除任何殘留之舊工作階段、Badge 與 Alarm，杜絕重開後回連上一次已斷線房間
+if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    console.log('[Background] 瀏覽器冷啟動，清除任何舊工作階段殘留');
+    disconnectSocket(false);
+    closeOffscreenDocument().catch(() => {});
+    clearBadgeAndResetSession(false);
+  });
+}
+
+// 最後一個瀏覽器視窗關閉時（含 Windows Edge 背景常駐／Startup Boost 情境），自動執行優雅退房
+if (typeof chrome !== 'undefined' && chrome.windows?.onRemoved && chrome.windows?.getAll) {
+  chrome.windows.onRemoved.addListener(() => {
+    chrome.windows.getAll({}, (windows) => {
+      if (Array.isArray(windows) && windows.length === 0 && getRoomState()) {
+        console.log('[Background] 偵測到最後一個瀏覽器視窗已關閉，自動執行優雅退房清理工作階段');
+        performGracefulLeave();
+      }
     });
   });
 }
@@ -126,10 +181,7 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
             type: 'OFFSCREEN_UPDATE_PERMISSION',
             payload: { allowGuestControl: defaultAllowGuestControl }
           } as ExtensionMessage).catch(() => {});
-          broadcastToVideoTabs({
-            type: 'CS_ROOM_STATE_CHANGED',
-            payload: nextState
-          });
+          broadcastRoomState(nextState);
           sendResponse({
             success: true,
             compositeCode,
@@ -389,6 +441,31 @@ function handleOffscreenDataReceived(syncData: any): void {
       console.warn('[Background Security Drop] 捨棄校驗失敗的 DataChannel 播放同步封包');
       return;
     }
+    touchRoomSessionActivity(currentRoomState);
+    // 觀眾端若收到合法房主心跳或初始無目標頁之有效 videoUrl，自動校準房間 currentUrl 並同步 Popup
+    if (
+      currentRoomState &&
+      !currentRoomState.isHost &&
+      validated.videoUrl &&
+      isUrlAllowed(validated.videoUrl) &&
+      !isNonVideoBrowsePage(validated.videoUrl) &&
+      (validated.action === 'HEARTBEAT' ||
+        !currentRoomState.currentUrl ||
+        isNonVideoBrowsePage(currentRoomState.currentUrl))
+    ) {
+      if (getVideoIdentifier(currentRoomState.currentUrl) !== getVideoIdentifier(validated.videoUrl)) {
+        currentRoomState.currentUrl = validated.videoUrl;
+        persistRoomSession(currentRoomState);
+        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+          chrome.runtime
+            .sendMessage({
+              type: 'CS_ROOM_STATE_CHANGED',
+              payload: currentRoomState
+            })
+            .catch(() => {});
+        }
+      }
+    }
     broadcastToVideoTabs({
       type: 'CS_SYNC_RECEIVED',
       payload: { data: validated }
@@ -404,25 +481,37 @@ function handleOffscreenDataReceived(syncData: any): void {
       persistRoomSession(currentRoomState);
     }
     verifyAndRedirect(cleanTarget);
-    broadcastToVideoTabs({
-      type: 'CS_ROOM_STATE_CHANGED',
-      payload: currentRoomState
-    });
+    broadcastRoomState(currentRoomState);
   } else if (syncData.type === 'TOGGLE_PERMISSION') {
     const allow = Boolean(syncData.allowGuestControl);
     if (currentRoomState) {
       currentRoomState.allowGuestControl = allow;
       persistRoomSession(currentRoomState);
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        chrome.runtime
+          .sendMessage({
+            type: 'CS_ROOM_STATE_CHANGED',
+            payload: currentRoomState
+          })
+          .catch(() => {});
+      }
     }
     broadcastToVideoTabs({
       type: 'CS_PERMISSION_UPDATED',
       payload: { allowGuestControl: allow }
     });
+  } else if (syncData.type === 'SYNC_SEQ_ACK' && typeof syncData.seq === 'number') {
+    broadcastToVideoTabs({
+      type: 'CS_SYNC_SEQ_ACK',
+      payload: syncData
+    });
   } else if (syncData.type === 'REQUEST_INIT_SYNC') {
     if (currentRoomState?.isHost) {
       broadcastToVideoTabs({
         type: 'CS_REQUEST_CURRENT_STATE',
-        payload: {}
+        payload: {
+          targetGuestSocketId: syncData.requesterPeerId
+        }
       });
     }
   }
@@ -457,6 +546,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             console.warn('[Background] BG_SYNC_STATE 捨棄：尚未加入房間或工作階段已丟失');
             return;
           }
+          touchRoomSessionActivity(room);
 
           if (
             room.isHost &&
@@ -488,7 +578,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             chrome.runtime
               .sendMessage({
                 type: 'OFFSCREEN_SEND_DATA',
-                payload: syncData
+                payload: syncData,
+                targetPeerId: targetGuestSocketId
               } as ExtensionMessage)
               .catch(() => {});
           } else {
@@ -561,7 +652,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       }
 
       case 'BG_NAVIGATE_TO_ROOM_VIDEO': {
-        hydrateBackgroundSession().then(() => {
+        hydrateBackgroundSession().then(async () => {
           const currentRoomState = getRoomState();
           const rawUrl = currentRoomState?.currentUrl || '';
           const cleanTarget = rawUrl ? getCanonicalVideoUrl(rawUrl) : '';
@@ -570,12 +661,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             return;
           }
           if (!isUrlAllowed(cleanTarget)) {
-            verifyAndRedirect(cleanTarget);
+            await verifyAndRedirect(cleanTarget);
             sendResponse({ success: false, error: 'ERR_UNAUTHORIZED_URL', code: 'ERR_UNAUTHORIZED_URL' });
             return;
           }
-          verifyAndRedirect(cleanTarget);
-          sendResponse({ success: true, targetUrl: cleanTarget });
+          const redirected = await verifyAndRedirect(cleanTarget);
+          sendResponse({
+            success: redirected,
+            targetUrl: cleanTarget,
+            ...(redirected ? {} : { error: 'ERR_UNAUTHORIZED_URL', code: 'ERR_UNAUTHORIZED_URL' })
+          });
         });
         return true;
       }
@@ -629,10 +724,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       }
 
       case 'BG_LEAVE_ROOM': {
-        chrome.runtime.sendMessage({ type: 'OFFSCREEN_CLOSE_P2P' } as ExtensionMessage).catch(() => {});
-        disconnectSocket(true);
-        closeOffscreenDocument().catch(() => {});
-        clearBadgeAndResetSession(true);
+        performGracefulLeave();
         sendResponse({ success: true });
         break;
       }
@@ -733,15 +825,30 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
       case 'GET_ROOM_STATE': {
         const tabUrl = sender.tab?.url;
-        hydrateBackgroundSession().then(() => {
+        hydrateBackgroundSession().then(async () => {
           let roomState = getRoomState();
-          if (
-            roomState &&
-            roomState.mode === 'P2P' &&
-            (roomState.p2pStatus === 'DISCONNECTED' || roomState.connectionStatus === 'DISCONNECTED')
-          ) {
-            clearBadgeAndResetSession(true);
-            roomState = null;
+          if (roomState) {
+            const isDisconnectedOrReconnecting =
+              roomState.connectionStatus === 'DISCONNECTED' || roomState.connectionStatus === 'RECONNECTING';
+            if (isDisconnectedOrReconnecting && isSessionStale(roomState)) {
+              console.log('[Background] GET_ROOM_STATE 偵測到逾時斷線工作階段 (>3 分鐘)，自動靜默重置');
+              disconnectSocket(false);
+              clearBadgeAndResetSession(true);
+              roomState = null;
+            } else if (roomState.mode === 'P2P') {
+              const canCheckOffscreen = Boolean((chrome as any)?.offscreen?.hasDocument);
+              const offscreenAlive = canCheckOffscreen ? await hasOffscreenDocument() : true;
+              if (
+                !offscreenAlive ||
+                roomState.p2pStatus === 'DISCONNECTED' ||
+                roomState.connectionStatus === 'DISCONNECTED' ||
+                isSessionStale(roomState)
+              ) {
+                console.log('[Background] GET_ROOM_STATE 偵測到 P2P 連線/Offscreen 已失效，自動靜默清房');
+                clearBadgeAndResetSession(true);
+                roomState = null;
+              }
+            }
           }
           sendResponse({
             roomState,
@@ -899,6 +1006,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             currentRoomState.p2pStatus = 'CONNECTED';
             currentRoomState.guestAwaitingApproval = false;
             currentRoomState.connectedPeerCount = payload?.memberCount || 2;
+            if (typeof payload?.allowGuestControl === 'boolean') {
+              currentRoomState.allowGuestControl = payload.allowGuestControl;
+            }
             const prevUrl = currentRoomState.currentUrl;
             if (payload?.hostCurrentUrl) {
               const cleanHostUrl = getCanonicalVideoUrl(payload.hostCurrentUrl);

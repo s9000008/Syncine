@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { RoomState, RoomMember, ConnectionMode } from './types';
+import { RoomState, RoomMember, ConnectionMode, SyncData } from './types';
 import { sanitizeLog } from './utils';
 
 export const MAX_ROOM_MEMBERS = 100;
@@ -120,6 +120,7 @@ export class RoomManager {
       allowGuestControl: Boolean(allowGuestControl),
       isSelfHosted,
       mode,
+      stateSeq: 0,
       members: new Map([[socketId, hostMember]])
     };
 
@@ -269,6 +270,42 @@ export class RoomManager {
     if (!room) return false;
     if (room.hostSocketId === socketId) return true;
     return room.allowGuestControl;
+  }
+
+  /**
+   * 權威單調定序與過期心跳攔截 (防雙向控制乒乓震盪，規格 4.2.3)
+   */
+  public applySyncSequence(
+    room: RoomState,
+    senderSocketId: string,
+    data: SyncData,
+    isUnicastInit: boolean = false,
+    now: number = Date.now()
+  ): { forward: boolean; seq: number; shouldAck: boolean } {
+    if (isUnicastInit) {
+      return { forward: true, seq: room.stateSeq, shouldAck: false };
+    }
+
+    if (data.action === 'HEARTBEAT') {
+      if (typeof data.seq === 'number' && data.seq < room.stateSeq) {
+        return { forward: false, seq: room.stateSeq, shouldAck: false };
+      }
+      if (
+        data.seq === undefined &&
+        room.lastActiveActionSocketId &&
+        room.lastActiveActionSocketId !== senderSocketId &&
+        room.lastActiveActionAt &&
+        now - room.lastActiveActionAt < 2500
+      ) {
+        return { forward: false, seq: room.stateSeq, shouldAck: false };
+      }
+      return { forward: true, seq: room.stateSeq, shouldAck: false };
+    }
+
+    room.stateSeq += 1;
+    room.lastActiveActionAt = now;
+    room.lastActiveActionSocketId = senderSocketId;
+    return { forward: true, seq: room.stateSeq, shouldAck: true };
   }
 
   /**

@@ -1,5 +1,13 @@
-import { ensureSessionHydrated, getRoomState, setRoomState, persistRoomSession } from './session';
-import { getSocket, initSocketConnection } from './socketClient';
+import {
+  ensureSessionHydrated,
+  getRoomState,
+  isSessionStale,
+  persistRoomSession,
+  setRoomState,
+  touchRoomSessionActivity
+} from './session';
+import { disconnectSocket, getSocket, initSocketConnection } from './socketClient';
+import { hasOffscreenDocument } from './offscreenManager';
 import { broadcastRoomState } from './redirector';
 
 export const KEEP_ALIVE_ALARM_NAME = 'syncine-ping-alarm';
@@ -35,12 +43,44 @@ export async function handleKeepAliveAlarmTick(
     syncKeepAliveAlarm(false);
     return;
   }
+
+  if (room.mode === 'P2P') {
+    const canCheckOffscreen = typeof chrome !== 'undefined' && Boolean((chrome as any).offscreen?.hasDocument);
+    const offscreenAlive = canCheckOffscreen ? await hasOffscreenDocument() : true;
+    if (!offscreenAlive || room.p2pStatus === 'DISCONNECTED' || isSessionStale(room)) {
+      console.log('[Background Keep-Alive] P2P 房間已失效或逾時未活躍，自動靜默清理');
+      clearBadgeAndResetSession(true);
+      return;
+    }
+    touchRoomSessionActivity(room);
+    persistRoomSession(room);
+    return;
+  }
+
   const socket = getSocket();
-  if (room.mode !== 'P2P' && room.serverUrl && (!socket || !socket.connected)) {
+  if (socket && socket.connected && room.connectionStatus === 'CONNECTED') {
+    touchRoomSessionActivity(room);
+    persistRoomSession(room);
+    return;
+  }
+
+  if (isSessionStale(room)) {
+    console.log('[Background Keep-Alive] 中繼房間斷線超過 3 分鐘寬限上限，自動靜默放棄回連並重置');
+    disconnectSocket(false);
+    clearBadgeAndResetSession(true);
+    return;
+  }
+
+  if (room.serverUrl && (!socket || !socket.connected)) {
     room.connectionStatus = 'RECONNECTING';
     console.log('[Background Keep-Alive] 偵測到中繼房間斷線，嘗試恢復連線並核驗房間存活');
     initSocketConnection(room.serverUrl).catch((err) => {
       console.warn('[Background Keep-Alive] 恢復連線失敗:', err?.message || err);
+      const latest = getRoomState();
+      if (latest && isSessionStale(latest)) {
+        disconnectSocket(false);
+        clearBadgeAndResetSession(true);
+      }
     });
   }
 }

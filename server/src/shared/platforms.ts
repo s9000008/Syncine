@@ -8,10 +8,15 @@
  * 3. SSRF 縱深防禦：isPrivateOrInternalHost 嚴格攔截本機與內網 RFC 1918 / Link-Local 位址。
  */
 
+export type PlatformSupportTier = 'VERIFIED' | 'BETA';
+export type PlatformAccessType = 'FREE' | 'PAID';
+
 export interface PlatformDefinition {
   id: string;
   name: string;
   enabled: boolean; // 是否正式啟用支援 (局部開放開關)
+  supportTier: PlatformSupportTier; // 支援成熟度分級：VERIFIED (確認支援) / BETA (實驗性支援)
+  accessType: PlatformAccessType; // 平台存取性質：FREE (免費) / PAID (付費/訂閱)
   domains: string[]; // 匹配網域名稱 (包含子網域或頂級域名)
   strictSubdomains?: string[]; // 若共用頂級域名，限制允許之精確主機名稱
   whitelistPatterns: RegExp[]; // 衍生統一 HOST_WHITELIST 之正則條目
@@ -20,12 +25,14 @@ export interface PlatformDefinition {
 
 export const PLATFORM_REGISTRY: PlatformDefinition[] = [
   // ==========================================
-  // 正式支援開放平台 (Active Platforms - 18大平台)
+  // 正式支援開放平台 (Active Platforms - 18大平台：6 個已驗證 VERIFIED + 12 個實驗性 BETA)
   // ==========================================
   {
     id: 'youtube',
     name: 'YouTube',
     enabled: true,
+    supportTier: 'VERIFIED',
+    accessType: 'FREE',
     domains: ['youtube.com', 'youtu.be'],
     whitelistPatterns: [
       /^https:\/\/www\.youtube\.com\/watch\?.*v=[a-zA-Z0-9_-]+/,
@@ -53,6 +60,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'bilibili',
     name: 'Bilibili',
     enabled: true,
+    supportTier: 'VERIFIED',
+    accessType: 'FREE',
     domains: ['bilibili.com'],
     whitelistPatterns: [
       /^https:\/\/(www\.)?bilibili\.com\/(video\/[a-zA-Z0-9]+|list\/.+\?.*bvid=BV[a-zA-Z0-9]+)/,
@@ -71,6 +80,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'niconico',
     name: 'Niconico',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'FREE',
     domains: ['nicovideo.jp'],
     whitelistPatterns: [/^https:\/\/(www\.|sp\.)?nicovideo\.jp\/watch\/[a-zA-Z0-9]+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
@@ -79,6 +90,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'netflix',
     name: 'Netflix',
     enabled: true,
+    supportTier: 'VERIFIED',
+    accessType: 'PAID',
     domains: ['netflix.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?netflix\.com\/watch\/[0-9]+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
@@ -87,6 +100,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'vimeo',
     name: 'Vimeo',
     enabled: true,
+    supportTier: 'VERIFIED',
+    accessType: 'FREE',
     domains: ['vimeo.com'],
     whitelistPatterns: [
       /^https:\/\/(www\.|player\.)?vimeo\.com\/([0-9]{5,}|channels\/.+|groups\/.+|showcase\/.+|video\/[0-9]+)/
@@ -97,6 +112,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'gamer',
     name: '巴哈姆特動畫瘋',
     enabled: true,
+    supportTier: 'VERIFIED',
+    accessType: 'PAID',
     domains: ['gamer.com.tw'],
     strictSubdomains: ['ani.gamer.com.tw'],
     whitelistPatterns: [/^https:\/\/ani\.gamer\.com\.tw\/animeVideo\.php\?.*sn=[0-9]+/],
@@ -109,6 +126,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'twitch',
     name: 'Twitch',
     enabled: true,
+    supportTier: 'VERIFIED',
+    accessType: 'FREE',
     domains: ['twitch.tv'],
     whitelistPatterns: [
       /^https:\/\/(www\.)?twitch\.tv\/(videos\/[0-9]+|[a-zA-Z0-9_]{3,25}(\/clip\/[a-zA-Z0-9_-]+|\/)?)/,
@@ -140,6 +159,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'disney',
     name: 'Disney+',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['disneyplus.com'],
     whitelistPatterns: [
       /^https:\/\/(www\.)?disneyplus\.com\/([a-zA-Z]{2}(-[a-zA-Z]{2,4})?\/)?(video|play|series)\/[a-zA-Z0-9_\/-]+/
@@ -151,6 +172,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'prime',
     name: 'Prime Video',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['primevideo.com', 'amazon.com'],
     whitelistPatterns: [
       /^https:\/\/(www\.)?primevideo\.com\/(([a-zA-Z0-9_-]+\/)*detail\/[a-zA-Z0-9._-]+|watch\?.*gti=[a-zA-Z0-9._-]+)/,
@@ -165,6 +188,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'myvideo',
     name: 'MyVideo',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['myvideo.net.tw'],
     whitelistPatterns: [/^https:\/\/(www\.)?myvideo\.net\.tw\/(details\/[0-9]+\/[0-9]+|player\/[0-9]+)/],
     matchUrl: (url) => url.pathname.includes('/details/') || url.pathname.includes('/player/')
@@ -173,6 +198,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'linetv',
     name: 'LINE TV',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['linetv.tw'],
     whitelistPatterns: [/^https:\/\/(www\.)?linetv\.tw\/([a-zA-Z-]+\/)?drama\/[0-9]+(\/eps\/[0-9]+)?/],
     matchUrl: (url) => url.pathname.includes('/drama/')
@@ -181,6 +208,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'kktv',
     name: 'KKTV',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['kktv.me'],
     whitelistPatterns: [/^https:\/\/(www\.)?kktv\.me\/([a-zA-Z-]+\/)?play\/[a-zA-Z0-9]+/],
     matchUrl: (url) => url.pathname.includes('/play/')
@@ -189,6 +218,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'crunchyroll',
     name: 'Crunchyroll',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['crunchyroll.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?crunchyroll\.com\/([a-zA-Z]{2}(-[a-zA-Z]{2,4})?\/)?watch\/[a-zA-Z0-9]+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
@@ -197,6 +228,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'friday',
     name: '遠傳 friDay 影音',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['friday.tw'],
     strictSubdomains: ['video.friday.tw'],
     whitelistPatterns: [/^https:\/\/video\.friday\.tw\/((drama|movie|anime|show|detail|sn)\/(detail\/)?[0-9]+|player)/],
@@ -208,6 +241,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'max',
     name: 'Max (HBO)',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['max.com', 'hbomax.com'],
     whitelistPatterns: [
       /^https:\/\/(www\.|play\.)?max\.com\/.*(video\/watch|player|watch)\/[a-zA-Z0-9_-]+/,
@@ -220,6 +255,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'iqiyi',
     name: '愛奇藝 iQIYI',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['iq.com', 'iqiyi.com'],
     whitelistPatterns: [
       /^https:\/\/(www\.)?iq\.com\/([a-zA-Z_-]+\/)?play\/[a-zA-Z0-9_-]+/,
@@ -236,6 +273,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'appletv',
     name: 'Apple TV+',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['tv.apple.com'],
     whitelistPatterns: [/^https:\/\/tv\.apple\.com\/.+/],
     matchUrl: (url) =>
@@ -249,6 +288,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'catchplay',
     name: 'CATCHPLAY+',
     enabled: true,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['catchplay.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?catchplay\.com\/.*(watch|play|video)\/[a-zA-Z0-9_-]+/],
     matchUrl: (url) =>
@@ -263,6 +304,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'litv',
     name: 'LiTV 立視線上影視',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'FREE',
     domains: ['litv.tv'],
     whitelistPatterns: [/^https:\/\/(www\.)?litv\.tv\/vod\/.+/],
     matchUrl: (url) => url.pathname.includes('/vod/')
@@ -271,6 +314,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'wetv',
     name: 'WeTV',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['wetv.vip'],
     whitelistPatterns: [/^https:\/\/(www\.)?wetv\.vip\/.*\/?play\/.+/],
     matchUrl: (url) => url.pathname.includes('/play/')
@@ -279,6 +324,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'bilibili_tv',
     name: 'Bilibili 國際版',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'FREE',
     domains: ['bilibili.tv'],
     whitelistPatterns: [/^https:\/\/(www\.)?bilibili\.tv\/.*\/?play\/.+/],
     matchUrl: (url) => url.pathname.includes('/play/')
@@ -287,6 +334,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'dailymotion',
     name: 'Dailymotion',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'FREE',
     domains: ['dailymotion.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?dailymotion\.com\/video\/.+/],
     matchUrl: (url) => url.pathname.includes('/video/')
@@ -295,6 +344,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'hulu',
     name: 'Hulu',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['hulu.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?hulu\.com\/watch\/.+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
@@ -303,6 +354,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'peacock',
     name: 'Peacock',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['peacocktv.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?peacocktv\.com\/watch\/.+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
@@ -311,6 +364,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'paramount',
     name: 'Paramount+',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['paramountplus.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?paramountplus\.com\/(shows|movies)\/.+/],
     matchUrl: (url) => url.pathname.includes('/shows/') || url.pathname.includes('/movies/')
@@ -319,6 +374,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'hbogo',
     name: 'HBO GO Asia',
     enabled: false,
+    supportTier: 'BETA',
+    accessType: 'PAID',
     domains: ['hbogoasia.tw', 'hbogoasia.com'],
     whitelistPatterns: [/^https:\/\/(www\.)?hbogoasia\.(tw|com)\/.*\/?play\/.+/],
     matchUrl: (url) => url.pathname.includes('/play/')
@@ -512,6 +569,20 @@ export function isPlatformDomainPermitted(rawUrl?: string): boolean {
  */
 export function getActivePlatforms(): PlatformDefinition[] {
   return PLATFORM_REGISTRY.filter((p) => p.enabled);
+}
+
+/**
+ * 取得已完成實測確認支援 (VERIFIED) 之正式開放平台清單
+ */
+export function getVerifiedPlatforms(): PlatformDefinition[] {
+  return PLATFORM_REGISTRY.filter((p) => p.enabled && p.supportTier === 'VERIFIED');
+}
+
+/**
+ * 取得實驗性支援 (BETA) 之正式開放平台清單
+ */
+export function getBetaPlatforms(): PlatformDefinition[] {
+  return PLATFORM_REGISTRY.filter((p) => p.enabled && p.supportTier === 'BETA');
 }
 
 /**

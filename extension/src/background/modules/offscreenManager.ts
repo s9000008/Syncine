@@ -77,6 +77,15 @@ export async function sendOffscreenMessage(
   return undefined;
 }
 
+export async function hasOffscreenDocument(): Promise<boolean> {
+  if (typeof chrome === 'undefined' || !(chrome as any).offscreen?.hasDocument) return false;
+  try {
+    return Boolean(await (chrome as any).offscreen.hasDocument());
+  } catch {
+    return false;
+  }
+}
+
 export async function closeOffscreenDocument(): Promise<void> {
   if (typeof chrome === 'undefined' || !(chrome as any).offscreen) return;
 

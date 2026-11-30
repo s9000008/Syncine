@@ -3,6 +3,8 @@
  */
 export {
   type PlatformDefinition,
+  type PlatformSupportTier,
+  type PlatformAccessType,
   PLATFORM_REGISTRY,
   HOST_WHITELIST,
   HIGH_RISK_STREAMING_CATALOG,
@@ -16,6 +18,8 @@ export {
   isPlatformPermitted,
   isPlatformDomainPermitted,
   getActivePlatforms,
+  getVerifiedPlatforms,
+  getBetaPlatforms,
   isUrlAllowed,
   isServerUrlAllowed
 } from './shared/platforms';

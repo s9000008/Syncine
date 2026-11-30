@@ -45,6 +45,7 @@ export class PeerJSWebRTCManager {
   private status: P2PStatus = 'DISCONNECTED';
   private peer: Peer | null = null;
   private allowGuestControl: boolean = false;
+  private isLeavingGracefully: boolean = false;
 
   // 房主專屬：待審核入房申請佇列 (Key: conn.peer / requestId) 與本機接收時間戳 (不信任遠端時間戳)
   private pendingRequests: Map<string, DataConnection> = new Map();
@@ -55,6 +56,9 @@ export class PeerJSWebRTCManager {
   private activeConnections: Map<string, DataConnection> = new Map();
   private dataListenerBoundIds: Set<string> = new Set();
   private hostCurrentUrl?: string;
+  // 房主專屬：房間權威單調狀態序號與最近觀眾主動操作時間 (防雙向控制乒乓震盪，規格 4.2.3)
+  private roomStateSeq: number = 0;
+  private lastGuestActiveActionAt: number = 0;
 
   // 診斷日誌與重試追蹤
   private logger = P2PLogger.getInstance();
@@ -244,7 +248,10 @@ export class PeerJSWebRTCManager {
   public createRoom(userId: string, idRetryCount: number = 0, allowGuestControl: boolean = false): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
       this.close(false);
+      this.isLeavingGracefully = false;
       this.allowGuestControl = Boolean(allowGuestControl);
+      this.roomStateSeq = 0;
+      this.lastGuestActiveActionAt = 0;
       this.userId = userId;
       this.role = 'HOST';
       this.lastRole = 'HOST';
@@ -318,6 +325,8 @@ export class PeerJSWebRTCManager {
               console.log(`[Syncine P2P Host] 收到成員 ${requestId} 之核准狀態查詢，回送 JOIN_APPROVED`);
               this.sendApprovalSignal(conn, requestId);
             }
+          } else if (data?.type === 'GUEST_LEFT') {
+            this.handleGuestGracefulLeave(requestId, conn);
           }
         });
 
@@ -352,6 +361,29 @@ export class PeerJSWebRTCManager {
     });
   }
 
+  // 房主專屬：處理觀眾主動優雅退房，立即移除連線並校準全房人數
+  private handleGuestGracefulLeave(requestId: string, conn: DataConnection) {
+    console.log(`[Syncine P2P Host] 成員 ${sanitizeLog(requestId)} 主動離開房間，即時移除並更新人數`);
+    this.pendingRequests.delete(requestId);
+    this.pendingReceivedAt.delete(requestId);
+    this.activeConnections.delete(requestId);
+    this.approvedRequestIds.delete(requestId);
+    this.dataListenerBoundIds.delete(requestId);
+    try {
+      conn.close();
+    } catch {}
+    const activeCount = this.getConnectedPeerCount();
+    this.activeConnections.forEach((otherConn) => {
+      if (otherConn.open) {
+        try {
+          otherConn.send({ type: 'MEMBER_COUNT_UPDATE', count: activeCount });
+        } catch {}
+      }
+    });
+    this.notifyJoinRequestsChanged();
+    this.updateStatus(this.status);
+  }
+
   // 房主專屬：安全發送核准信號 (保證在通道 open 狀態下送達)
   private sendApprovalSignal(conn: DataConnection, requestId: string) {
     if (!conn.open) {
@@ -362,6 +394,7 @@ export class PeerJSWebRTCManager {
       conn.send({
         type: 'JOIN_APPROVED',
         hostCurrentUrl: this.hostCurrentUrl,
+        allowGuestControl: this.allowGuestControl,
         memberCount: this.getConnectedPeerCount()
       });
       console.log(`[Syncine P2P Host] 🎉 成功送達 JOIN_APPROVED 給成員: ${requestId}`);
@@ -411,9 +444,14 @@ export class PeerJSWebRTCManager {
             return;
           }
 
-          // 1. 嚴格阻絕特權指令：觀眾端嚴禁發起 REDIRECT_ROOM 或 TOGGLE_PERMISSION
-          if (data?.type === 'REDIRECT_ROOM' || data?.type === 'TOGGLE_PERMISSION') {
+          // 1. 嚴格阻絕特權指令：觀眾端嚴禁發起 REDIRECT_ROOM、TOGGLE_PERMISSION 或偽造 ROOM_CLOSED
+          if (data?.type === 'REDIRECT_ROOM' || data?.type === 'TOGGLE_PERMISSION' || data?.type === 'ROOM_CLOSED') {
             console.warn(`[P2P Security Drop] 阻絕來自成員 ${sanitizeLog(requestId)} 的特權指令:`, sanitizeLog(data?.type));
+            return;
+          }
+
+          if (data?.type === 'GUEST_LEFT') {
+            this.handleGuestGracefulLeave(requestId, conn);
             return;
           }
 
@@ -428,11 +466,29 @@ export class PeerJSWebRTCManager {
               console.warn(`[P2P Security Drop] 丟棄來自 ${sanitizeLog(requestId)} 的無效或越權 SYNC_STATE 封包`);
               return;
             }
+            // 規格 4.2.3：房主作為星狀拓撲單一權威定序點，遞增 roomStateSeq 並標記 seq
+            this.roomStateSeq += 1;
+            this.lastGuestActiveActionAt = Date.now();
+            cleanData.seq = this.roomStateSeq;
+
             chrome.runtime.sendMessage({
               type: 'OFFSCREEN_DATA_RECEIVED',
               payload: cleanData
             } as ExtensionMessage).catch(() => {});
             this.broadcastExcept(requestId, cleanData);
+
+            // 回傳權威序號 ACK 給發起方觀眾，防止觀眾被飛行中的舊心跳拉回或併發衝突未收斂
+            if (conn.open) {
+              try {
+                conn.send({
+                  type: 'SYNC_SEQ_ACK',
+                  seq: this.roomStateSeq,
+                  action: cleanData.action,
+                  currentTime: cleanData.currentTime,
+                  paused: cleanData.paused
+                });
+              } catch {}
+            }
             return;
           }
         } catch {}
@@ -475,6 +531,7 @@ export class PeerJSWebRTCManager {
   public joinRoom(roomId: string, userId: string, retryCount: number = 0): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
       this.close(false);
+      this.isLeavingGracefully = false;
       this.userId = userId;
       this.role = 'GUEST';
       this.lastRole = 'GUEST';
@@ -591,14 +648,28 @@ export class PeerJSWebRTCManager {
             if (this.guestPollTimer) clearInterval(this.guestPollTimer);
             this.updateStatus('CONNECTED');
 
-            // 關鍵：直接通知 Background 更新房間狀態並自動導航至房主當前影片，解鎖轉圈狀態
+            // 關鍵：直接通知 Background 更新房間狀態與初始觀眾控制權限，並自動導航至房主當前影片，解鎖轉圈狀態
             chrome.runtime.sendMessage({
               type: 'BG_P2P_GUEST_APPROVED',
               payload: {
                 roomId: this.roomId,
                 hostCurrentUrl: data.hostCurrentUrl,
+                allowGuestControl: Boolean(data.allowGuestControl),
                 memberCount: data.memberCount || 2
               }
+            } as ExtensionMessage).catch(() => {});
+          } else if (data?.type === 'ROOM_CLOSED') {
+            console.log('[Syncine P2P Guest] 收到房主手動關閉房間通知 (ROOM_CLOSED)，自動平順退房');
+            this.logger.record('DISCONNECTED', '房主手動關閉房間', 'INFO');
+            if (this.guestPollTimer) clearInterval(this.guestPollTimer);
+            this.close(false);
+            chrome.runtime.sendMessage({
+              type: 'CS_ROOM_STATE_CHANGED',
+              payload: null
+            } as ExtensionMessage).catch(() => {});
+            chrome.runtime.sendMessage({
+              type: 'CS_CONNECTION_STATUS_CHANGED',
+              payload: { error: 'ERR_ROOM_CLOSED', code: 'ERR_ROOM_CLOSED' }
             } as ExtensionMessage).catch(() => {});
           } else if (data?.type === 'JOIN_REJECTED') {
             console.warn('[Syncine P2P Guest] 房主已婉拒您的加入申請');
@@ -631,6 +702,17 @@ export class PeerJSWebRTCManager {
             chrome.runtime.sendMessage({
               type: 'OFFSCREEN_DATA_RECEIVED',
               payload: cleanData
+            } as ExtensionMessage).catch(() => {});
+          } else if (data?.type === 'SYNC_SEQ_ACK' && typeof data.seq === 'number') {
+            chrome.runtime.sendMessage({
+              type: 'OFFSCREEN_DATA_RECEIVED',
+              payload: {
+                type: 'SYNC_SEQ_ACK',
+                seq: data.seq,
+                action: data.action,
+                currentTime: data.currentTime,
+                paused: data.paused
+              }
             } as ExtensionMessage).catch(() => {});
           } else if (data?.type === 'REDIRECT_ROOM' || data?.type === 'TOGGLE_PERMISSION') {
             chrome.runtime.sendMessage({
@@ -675,18 +757,66 @@ export class PeerJSWebRTCManager {
   }
 
   // ----------------------------------------------------
-  // 4. 資料廣播與轉發
+  // 4. 資料廣播與轉發 (含房主權威單調定序與過期心跳靜默攔截，規格 4.2.3)
   // ----------------------------------------------------
-  public sendData(data: any) {
+  public sendData(data: any, targetPeerId?: string) {
     if (this.role === 'HOST') {
+      let outbound = data;
+      let shouldNotifyHostAck = false;
+
+      if (data?.action) {
+        if (targetPeerId) {
+          // 單播初始化狀態回覆：附帶現行序號，不遞增 roomStateSeq
+          outbound = { ...data, seq: this.roomStateSeq };
+          const targetConn = this.activeConnections.get(targetPeerId);
+          if (targetConn && targetConn.open) {
+            targetConn.send(outbound);
+          }
+          return;
+        }
+
+        if (data.action === 'HEARTBEAT') {
+          if (typeof data.seq === 'number' && data.seq < this.roomStateSeq) {
+            console.log(`[Syncine Offscreen Host] 丟棄過期心跳 (seq=${data.seq} < roomStateSeq=${this.roomStateSeq})`);
+            return;
+          }
+          if (data.seq === undefined && this.lastGuestActiveActionAt > 0 && Date.now() - this.lastGuestActiveActionAt < 2500) {
+            console.log('[Syncine Offscreen Host] 觀眾剛執行主動操作，丟棄未定序舊心跳');
+            return;
+          }
+          outbound = { ...data, seq: this.roomStateSeq };
+        } else {
+          // 房主主動 PLAY / PAUSE / SEEK：遞增權威序號並同步通知房主本機 Content Script
+          this.roomStateSeq += 1;
+          outbound = { ...data, seq: this.roomStateSeq };
+          shouldNotifyHostAck = true;
+        }
+      }
+
       let sentCount = 0;
       this.activeConnections.forEach((conn) => {
         if (conn.open) {
-          conn.send(data);
+          conn.send(outbound);
           sentCount++;
         }
       });
-      console.log(`[Syncine Offscreen Host] sendData (${data?.action || data?.type}): 已發送至 ${sentCount} 個 Peer (連線池總數: ${this.activeConnections.size})`);
+
+      if (shouldNotifyHostAck && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        chrome.runtime
+          .sendMessage({
+            type: 'OFFSCREEN_DATA_RECEIVED',
+            payload: {
+              type: 'SYNC_SEQ_ACK',
+              seq: this.roomStateSeq,
+              action: outbound.action,
+              currentTime: outbound.currentTime,
+              paused: outbound.paused
+            }
+          } as ExtensionMessage)
+          .catch(() => {});
+      }
+
+      console.log(`[Syncine Offscreen Host] sendData (${outbound?.action || outbound?.type}, seq=${outbound?.seq ?? '-'}): 已發送至 ${sentCount} 個 Peer (連線池總數: ${this.activeConnections.size})`);
     } else if (this.role === 'GUEST') {
       if (this.guestConnection && this.guestConnection.open) {
         this.guestConnection.send(data);
@@ -706,6 +836,7 @@ export class PeerJSWebRTCManager {
   }
 
   private handleUnexpectedDisconnect(errorCode: string = 'ERR_P2P_CONNECTION_LOST', reason: string = 'P2P 連線中斷') {
+    if (this.isLeavingGracefully) return;
     this.logger.record('DISCONNECTED', reason, 'WARN', { errorCode });
     this.close();
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
@@ -725,48 +856,97 @@ export class PeerJSWebRTCManager {
   }
 
   // ----------------------------------------------------
-  // 5. 關閉與釋放資源
+  // 5. 關閉與釋放資源 (支援優雅退房廣播與防自我誤報)
   // ----------------------------------------------------
+  public async leaveRoomGracefully(): Promise<void> {
+    this.isLeavingGracefully = true;
+    let notifiedPeer = false;
+
+    if (this.role === 'HOST') {
+      const closeSignal = { type: 'ROOM_CLOSED', reason: 'HOST_LEFT' };
+      this.activeConnections.forEach((conn) => {
+        if (conn.open) {
+          try {
+            conn.send(closeSignal);
+            notifiedPeer = true;
+          } catch {}
+        }
+      });
+      this.pendingRequests.forEach((conn) => {
+        if (conn.open) {
+          try {
+            conn.send(closeSignal);
+            notifiedPeer = true;
+          } catch {}
+        }
+      });
+      if (notifiedPeer) {
+        this.logger.record('DISCONNECTED', '房主主動退房並通知所有觀眾', 'INFO');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    } else if (this.role === 'GUEST') {
+      if (this.guestConnection && this.guestConnection.open) {
+        try {
+          this.guestConnection.send({ type: 'GUEST_LEFT' });
+          notifiedPeer = true;
+        } catch {}
+      }
+      if (notifiedPeer) {
+        this.logger.record('DISCONNECTED', '觀眾主動退房並通知房主', 'INFO');
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+    }
+
+    this.close(false);
+  }
+
   public close(emitStatus: boolean = true) {
     if (this.guestPollTimer) {
       clearInterval(this.guestPollTimer);
       this.guestPollTimer = undefined;
     }
 
-    this.activeConnections.forEach((conn) => {
+    const activeConns = Array.from(this.activeConnections.values());
+    this.activeConnections.clear();
+    this.approvedRequestIds.clear();
+    this.dataListenerBoundIds.clear();
+    activeConns.forEach((conn) => {
       try {
         conn.close();
       } catch (e) {}
     });
-    this.activeConnections.clear();
-    this.approvedRequestIds.clear();
-    this.dataListenerBoundIds.clear();
 
-    this.pendingRequests.forEach((conn) => {
+    const pendingConns = Array.from(this.pendingRequests.values());
+    this.pendingRequests.clear();
+    this.pendingReceivedAt.clear();
+    pendingConns.forEach((conn) => {
       try {
         conn.close();
       } catch {}
     });
-    this.pendingRequests.clear();
-    this.pendingReceivedAt.clear();
 
-    if (this.guestConnection) {
+    // 先解除參照再呼叫 close()/destroy()，杜絕主動關閉觸發自身 conn.on('close') / peer.on('close') 誤報異常斷線
+    const guestConn = this.guestConnection;
+    this.guestConnection = null;
+    if (guestConn) {
       try {
-        this.guestConnection.close();
+        guestConn.close();
       } catch (e) {}
-      this.guestConnection = null;
     }
 
-    if (this.peer) {
+    const peerToDestroy = this.peer;
+    this.peer = null;
+    if (peerToDestroy) {
       try {
-        this.peer.destroy();
+        peerToDestroy.destroy();
       } catch (e) {}
-      this.peer = null;
     }
 
     this.role = null;
     this.roomId = '';
     this.allowGuestControl = false;
+    this.roomStateSeq = 0;
+    this.lastGuestActiveActionAt = 0;
     this.guestKnownMemberCount = 2;
     this.status = 'DISCONNECTED';
     if (emitStatus) {
@@ -802,32 +982,42 @@ if (isRuntimeContext && manager) {
       case 'OFFSCREEN_APPROVE_JOIN_REQUEST':
         manager.approveJoinRequest(payload.requestId, payload.hostCurrentUrl);
         sendResponse({ success: true });
-        break;
+        return false;
 
       case 'OFFSCREEN_REJECT_JOIN_REQUEST':
         manager.rejectJoinRequest(payload.requestId);
         sendResponse({ success: true });
-        break;
+        return false;
 
       case 'OFFSCREEN_SEND_DATA':
-        manager.sendData(payload);
+        manager.sendData(payload, (request as any).targetPeerId);
         sendResponse({ success: true });
-        break;
+        return false;
 
       case 'OFFSCREEN_UPDATE_PERMISSION':
         manager.updatePermission(Boolean(payload?.allowGuestControl));
         sendResponse({ success: true });
-        break;
+        return false;
 
       case 'OFFSCREEN_CLOSE_P2P':
-        manager.close();
+        if (payload?.graceful) {
+          manager
+            .leaveRoomGracefully()
+            .then(() => sendResponse({ success: true }))
+            .catch(() => sendResponse({ success: true }));
+          return true;
+        }
+        manager.close(false);
         sendResponse({ success: true });
-        break;
+        return false;
 
       case 'OFFSCREEN_GET_DIAGNOSTIC':
         sendResponse({ success: true, data: manager.getDiagnosticData(payload?.errorCode) });
-        break;
+        return false;
+
+      default:
+        // 非 Offscreen 專屬訊息一律回傳 false，避免 MV3 掛起未回應通道導致 Content Script 拋出 Promise 錯誤
+        return false;
     }
-    return true;
   });
 }

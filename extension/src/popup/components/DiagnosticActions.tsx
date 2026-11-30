@@ -31,12 +31,25 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
   if (!errorMessage) return null;
 
   const isReportable = lastErrorCode !== 'ERR_AUDIT_REJECTED' && !NON_REPORTABLE_ERROR_CODES.has(lastErrorCode || '');
+  const isNormalInfoNotice = lastErrorCode === 'ERR_ROOM_CLOSED';
 
   return (
-    <div className="mb-3 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs space-y-2 shadow-lg">
+    <div
+      data-testid={isNormalInfoNotice ? 'room-info-notice' : 'diagnostic-error-banner'}
+      className={`mb-3 p-3 rounded-xl text-xs space-y-2 shadow-lg border ${
+        isNormalInfoNotice
+          ? 'bg-slate-800/90 border-slate-600/60 text-slate-200'
+          : 'bg-red-500/10 border-red-500/30 text-red-400'
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <span className="leading-relaxed font-medium">{errorMessage}</span>
-        <button onClick={onDismiss} className="text-red-400 hover:text-red-300 px-1 font-bold cursor-pointer">
+        <button
+          onClick={onDismiss}
+          className={`px-1 font-bold cursor-pointer ${
+            isNormalInfoNotice ? 'text-slate-400 hover:text-slate-200' : 'text-red-400 hover:text-red-300'
+          }`}
+        >
           ✕
         </button>
       </div>

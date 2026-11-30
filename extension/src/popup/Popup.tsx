@@ -414,6 +414,8 @@ export default function Popup() {
       setRoomState(null);
       setCompositeCode('');
       setShareCodeInput('');
+      setErrorMessage(null);
+      setLastErrorCode(null);
       setActiveTab('join');
     });
   };
@@ -802,6 +804,7 @@ export default function Popup() {
           roomState={roomState}
           isTargetSite={isTargetSite}
           currentPlatformId={currentPlatform?.id}
+          currentPlatformTier={currentPlatform?.supportTier}
           candidatesUnlocked={candidatesUnlocked}
           tabStatusLabel={tabStatusLabel}
           tabStatusTooltip={tabStatusTooltip}
@@ -812,8 +815,14 @@ export default function Popup() {
           tabBadgeText={{
             supported: t.tabStatus.supportBadge,
             unsupported: t.tabStatus.unsupportedBadge,
+            betaBadge: t.tabStatus.betaBadge,
             supportedListBtn: t.tabStatus.supportedListBtn,
             supportedListTitle: t.tabStatus.supportedListTitle,
+            supportedTierVerifiedTitle: t.tabStatus.supportedTierVerifiedTitle,
+            supportedTierBetaTitle: t.tabStatus.supportedTierBetaTitle,
+            supportedTierBetaNote: t.tabStatus.supportedTierBetaNote,
+            accessFreeLabel: t.tabStatus.accessFreeLabel,
+            accessPaidLabel: t.tabStatus.accessPaidLabel,
             supportedListUniversalNote: t.tabStatus.supportedListUniversalNote,
             supportedListUniversalActive: t.tabStatus.supportedListUniversalActive,
             reportSiteCompatBtn: t.tabStatus.reportSiteCompatBtn,

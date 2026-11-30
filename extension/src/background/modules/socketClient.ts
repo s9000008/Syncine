@@ -1,12 +1,21 @@
 import { io, Socket } from 'socket.io-client';
 import { RoomStateInfo, getCanonicalVideoUrl, validateSyncData } from '../../types/protocol';
 import { sanitizeLog } from '../../utils/sanitize';
-import { getRoomState, getUserId, persistRoomSession, setRoomState } from './session';
+import { getRoomState, getUserId, persistRoomSession, setRoomState, touchRoomSessionActivity } from './session';
 import { broadcastRoomState, broadcastToVideoTabs, isUrlAllowed, verifyAndRedirect } from './redirector';
 import { syncKeepAliveAlarm } from './keepAlive';
 
 let socket: Socket | null = null;
 let memberCountSyncTimer: ReturnType<typeof setInterval> | null = null;
+let rejoinVerifyTimer: ReturnType<typeof setTimeout> | null = null;
+const REJOIN_VERIFY_TIMEOUT_MS = 8000;
+
+function clearRejoinVerifyTimer(): void {
+  if (rejoinVerifyTimer) {
+    clearTimeout(rejoinVerifyTimer);
+    rejoinVerifyTimer = null;
+  }
+}
 
 /**
  * 判斷中繼連線於 connect 時是否必須主動送出 JOIN_ROOM 回魂與核驗存活
@@ -36,6 +45,7 @@ export function clearMemberCountSyncTimer(): void {
 
 export function disconnectSocket(notifyLeave: boolean = false): void {
   clearMemberCountSyncTimer();
+  clearRejoinVerifyTimer();
   if (socket) {
     if (notifyLeave) {
       socket.emit('LEAVE_ROOM');
@@ -117,6 +127,22 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
               resumeToken: currentRoomState.resumeToken
             }
           });
+          // 喚醒／重連核驗逾時保護：若 8 秒內未獲 JOIN_ROOM_SUCCESS 確認，靜默放棄過期工作階段避免卡死
+          clearRejoinVerifyTimer();
+          rejoinVerifyTimer = setTimeout(() => {
+            rejoinVerifyTimer = null;
+            const latest = getRoomState();
+            if (latest && latest.mode !== 'P2P' && latest.connectionStatus !== 'CONNECTED') {
+              console.warn(
+                `[Background Reconnect] 回魂核驗逾時 (${REJOIN_VERIFY_TIMEOUT_MS}ms) 未獲伺服器確認，自動放棄過期房間並靜默重置: ${sanitizeLog(latest.roomId)}`
+              );
+              setRoomState(null);
+              persistRoomSession(null);
+              syncKeepAliveAlarm(false);
+              broadcastRoomState(null);
+              disconnectSocket(false);
+            }
+          }, REJOIN_VERIFY_TIMEOUT_MS);
         } else {
           currentRoomState.connectionStatus = 'CONNECTED';
           persistRoomSession(currentRoomState);
@@ -157,9 +183,23 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
         console.warn('[Background Security Drop] 捨棄格式無效的中繼 SYNC_STATE 封包');
         return;
       }
+      touchRoomSessionActivity(currentRoomState);
       broadcastToVideoTabs({
         type: 'CS_SYNC_RECEIVED',
         payload: data?.data ? { ...data, data: checked } : checked
+      });
+    });
+
+    // 接收伺服器權威序號 ACK，通知發起方 Content Script 推進 lastAppliedSeq (規格 4.2.3)
+    newSocket.on('SYNC_SEQ_ACK', (ack) => {
+      const currentRoomState = getRoomState();
+      if (currentRoomState?.mode === 'P2P' && currentRoomState?.p2pStatus === 'CONNECTED') {
+        return;
+      }
+      if (!ack || typeof ack.seq !== 'number') return;
+      broadcastToVideoTabs({
+        type: 'CS_SYNC_SEQ_ACK',
+        payload: ack
       });
     });
 
@@ -200,6 +240,14 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
       if (currentRoomState && data?.data) {
         currentRoomState.allowGuestControl = Boolean(data.data.allowGuestControl);
         persistRoomSession(currentRoomState);
+        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+          chrome.runtime
+            .sendMessage({
+              type: 'CS_ROOM_STATE_CHANGED',
+              payload: currentRoomState
+            })
+            .catch(() => {});
+        }
       }
       broadcastToVideoTabs({
         type: 'CS_PERMISSION_UPDATED',
@@ -229,6 +277,7 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
 
     // 接收回魂/重連成功事件 (適用於自動重連後的回應與角色校準)
     newSocket.on('JOIN_ROOM_SUCCESS', (res: any) => {
+      clearRejoinVerifyTimer();
       console.log('[Background] 收到 JOIN_ROOM_SUCCESS (回魂/校準成功):', sanitizeLog(res?.roomId));
       const currentRoomState = getRoomState();
       if (currentRoomState && currentRoomState.roomId === res.roomId) {
@@ -275,6 +324,7 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
 
     // 監聽伺服器錯誤（若重連回魂時房間已被銷毀或過期）
     newSocket.on('ERROR', (err: any) => {
+      clearRejoinVerifyTimer();
       console.warn('[Background] 收到伺服器錯誤通知:', sanitizeLog(err?.code || err?.message));
       const code = err?.code;
       const msg = err?.message || '';

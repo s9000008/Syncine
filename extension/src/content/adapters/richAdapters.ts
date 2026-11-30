@@ -1,5 +1,5 @@
 import { PlaybackStateProvider, VideoPlatformAdapter } from './types';
-import { findGenericVideoElement, pickBestNonAdVideo } from './videoDomUtils';
+import { findGenericVideoElement, isAdVideoElement, pickBestNonAdVideo } from './videoDomUtils';
 
 export function findNiconicoVideo(): HTMLVideoElement | null {
   const allVideos = Array.from(
@@ -130,16 +130,19 @@ function dispatchBridgePlay(
   eventName: string,
   datasetFlag: 'syncineNfHandled' | 'syncineYtHandled',
   video: HTMLVideoElement,
-  ctx: PlaybackStateProvider
+  ctx: PlaybackStateProvider,
+  allowRawVideoFallback: boolean = true
 ): boolean {
   const handled = dispatchBridgeCommand(eventName, datasetFlag, { action: 'PLAY' });
   if (handled) {
-    setTimeout(() => {
-      const state = ctx();
-      if (video.paused && state.isInRoom && state.roomPlaybackState === 'PLAYING') {
-        state.safePlayVideo(video);
-      }
-    }, 250);
+    if (allowRawVideoFallback) {
+      setTimeout(() => {
+        const state = ctx();
+        if (video.paused && !video.seeking && state.isInRoom && state.roomPlaybackState === 'PLAYING') {
+          state.safePlayVideo(video);
+        }
+      }, 250);
+    }
     return true;
   }
   return false;
@@ -236,7 +239,7 @@ export const netflixAdapter: VideoPlatformAdapter = {
     dispatchBridgeCommand('SYNCINE_NETFLIX_CMD', 'syncineNfHandled', { action: 'SEEK', currentTime: targetTime });
     return true;
   },
-  applyPlay: (video, ctx) => dispatchBridgePlay('SYNCINE_NETFLIX_CMD', 'syncineNfHandled', video, ctx),
+  applyPlay: (video, ctx) => dispatchBridgePlay('SYNCINE_NETFLIX_CMD', 'syncineNfHandled', video, ctx, false),
   applyPause: () => dispatchBridgePause('SYNCINE_NETFLIX_CMD', 'syncineNfHandled'),
   isPlaylistSupported: (loc) => {
     if (!loc.pathname.toLowerCase().includes('/watch/')) return false;
@@ -305,15 +308,42 @@ export const bahamutAdapter: VideoPlatformAdapter = {
       Array.from(document.querySelectorAll('#ani_video_html5_api, #ani_video video.vjs-tech, video.vjs-tech')) as HTMLVideoElement[]
     ) || findGenericVideoElement(),
   isAdPlaying: () => {
-    const aniRoot = document.getElementById('ani_video');
-    if (aniRoot && aniRoot.classList.contains('vjs-ad-playing')) return true;
     const imaAdVideo = document.querySelector('.ima-ad-container video') as HTMLVideoElement | null;
-    return Boolean(imaAdVideo && !imaAdVideo.paused && imaAdVideo.offsetWidth > 0);
+    if (imaAdVideo && !imaAdVideo.paused && imaAdVideo.offsetWidth > 0 && imaAdVideo.offsetHeight > 0) {
+      return true;
+    }
+    const aniRoot = document.getElementById('ani_video');
+    if (aniRoot && aniRoot.classList.contains('vjs-ad-playing')) {
+      // Edge 追蹤防護攔截廣告腳本 (HTTP 401/303) 時可能殘留 vjs-ad-playing，需確認正片未處於播放狀態且廣告容器確實可見
+      const mainVideo = document.getElementById('ani_video_html5_api') as HTMLVideoElement | null;
+      const isMainPlayingWithSource = Boolean(
+        mainVideo &&
+          !mainVideo.paused &&
+          mainVideo.readyState >= 2 &&
+          Boolean(mainVideo.currentSrc || mainVideo.getAttribute('src'))
+      );
+      if (isMainPlayingWithSource) {
+        return false;
+      }
+      const adContainer = document.querySelector('.ima-ad-container, .vjs-ad-control-bar') as HTMLElement | null;
+      if (adContainer) {
+        try {
+          const style = window.getComputedStyle(adContainer);
+          return style.display !== 'none' && style.visibility !== 'hidden' && adContainer.offsetWidth > 0;
+        } catch {
+          return true;
+        }
+      }
+      return false;
+    }
+    return false;
   },
   isPlaylistSupported: () =>
     Boolean(
       document.querySelector('section.season, .ani-tabs, .season ul li, .ani-episode__item, .ani-control__btn--next')
     ),
   playlistClickSelector: 'section.season a, .ani-tabs a, .season ul li a, .ani-episode__item a, .ani-control__btn--next',
-  playlistClickLabel: 'Bahamut Episode/Next Click'
+  playlistClickLabel: 'Bahamut Episode/Next Click',
+  enablePlayCaptureLock: true,
+  shouldIgnoreCapturePlay: (video) => isAdVideoElement(video)
 };
