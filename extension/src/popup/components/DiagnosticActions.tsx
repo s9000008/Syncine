@@ -6,6 +6,7 @@ interface DiagnosticActionsProps {
   errorMessage: string | null;
   lastErrorCode: string | null;
   diagnosticToast: boolean;
+  diagnosticTruncated?: boolean;
   onDismiss: () => void;
   onReportToGitHub: () => void;
   onCopyDiagnosticReport: () => void;
@@ -13,6 +14,7 @@ interface DiagnosticActionsProps {
     reportIssueGithub: string;
     copyDiagnosticReport: string;
     reportCopiedToast: string;
+    reportTruncatedToast?: string;
   };
 }
 
@@ -20,6 +22,7 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
   errorMessage,
   lastErrorCode,
   diagnosticToast,
+  diagnosticTruncated,
   onDismiss,
   onReportToGitHub,
   onCopyDiagnosticReport,
@@ -28,12 +31,25 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
   if (!errorMessage) return null;
 
   const isReportable = lastErrorCode !== 'ERR_AUDIT_REJECTED' && !NON_REPORTABLE_ERROR_CODES.has(lastErrorCode || '');
+  const isNormalInfoNotice = lastErrorCode === 'ERR_ROOM_CLOSED';
 
   return (
-    <div className="mb-3 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs space-y-2 shadow-lg">
+    <div
+      data-testid={isNormalInfoNotice ? 'room-info-notice' : 'diagnostic-error-banner'}
+      className={`mb-3 p-3 rounded-xl text-xs space-y-2 shadow-lg border ${
+        isNormalInfoNotice
+          ? 'bg-slate-800/90 border-slate-600/60 text-slate-200'
+          : 'bg-red-500/10 border-red-500/30 text-red-400'
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <span className="leading-relaxed font-medium">{errorMessage}</span>
-        <button onClick={onDismiss} className="text-red-400 hover:text-red-300 px-1 font-bold cursor-pointer">
+        <button
+          onClick={onDismiss}
+          className={`px-1 font-bold cursor-pointer ${
+            isNormalInfoNotice ? 'text-slate-400 hover:text-slate-200' : 'text-red-400 hover:text-red-300'
+          }`}
+        >
           ✕
         </button>
       </div>
@@ -42,6 +58,7 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
         <>
           <div className="pt-1.5 border-t border-red-500/20 flex items-center gap-2">
             <button
+              data-testid="diagnostic-report-github-btn"
               onClick={onReportToGitHub}
               className="flex-1 py-1.5 px-2 bg-red-950/60 hover:bg-red-900/60 text-red-200 border border-red-500/40 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm"
             >
@@ -49,6 +66,7 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
               <span>{labels.reportIssueGithub}</span>
             </button>
             <button
+              data-testid="diagnostic-copy-report-btn"
               onClick={onCopyDiagnosticReport}
               className="py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer shadow-sm"
               title={labels.copyDiagnosticReport}
@@ -60,8 +78,12 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
 
           {diagnosticToast && (
             <div className="text-[10px] text-emerald-400 bg-emerald-950/80 p-1.5 rounded border border-emerald-500/40 text-center animate-fade-in flex items-center justify-center gap-1 font-semibold">
-              <Check className="w-3 h-3 text-emerald-400" />
-              <span>{labels.reportCopiedToast}</span>
+              <Check className="w-3 h-3 text-emerald-400 flex-shrink-0" />
+              <span>
+                {diagnosticTruncated && labels.reportTruncatedToast
+                  ? labels.reportTruncatedToast
+                  : labels.reportCopiedToast}
+              </span>
             </div>
           )}
         </>

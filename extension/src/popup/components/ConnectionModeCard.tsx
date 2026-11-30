@@ -16,6 +16,8 @@ interface ConnectionModeCardProps {
   loading: boolean;
   onJoinRoom: () => void;
   onCreateRoom: () => void;
+  defaultAllowGuestControl?: boolean;
+  onDefaultAllowGuestControlChange?: (checked: boolean) => void;
   t: any;
 }
 
@@ -33,6 +35,8 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
   loading,
   onJoinRoom,
   onCreateRoom,
+  defaultAllowGuestControl = false,
+  onDefaultAllowGuestControlChange,
   t
 }) => {
   const renderServerHealthLabel = () => {
@@ -299,6 +303,22 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
               />
             </div>
           )}
+
+          <label
+            htmlFor="checkbox-default-allow-guest-control"
+            data-testid="default-allow-guest-control-label"
+            className="flex items-center gap-2 p-2 bg-slate-900/70 rounded-lg border border-slate-800 cursor-pointer select-none hover:border-slate-700 transition"
+          >
+            <input
+              id="checkbox-default-allow-guest-control"
+              data-testid="default-allow-guest-control-checkbox"
+              type="checkbox"
+              checked={Boolean(defaultAllowGuestControl)}
+              onChange={(e) => onDefaultAllowGuestControlChange?.(e.target.checked)}
+              className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-500 cursor-pointer accent-emerald-500"
+            />
+            <span className="text-[11px] text-slate-300">{t.roomUi.defaultAllowGuestControl}</span>
+          </label>
 
           <button
             id="btn-create-room"

@@ -113,22 +113,96 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 150));
     const supportedPanelInfo = await popupPageA.evaluate(() => {
       const panel = document.querySelector('[data-testid="supported-platforms-panel"]');
+      const verifiedGroup = document.querySelector('[data-testid="verified-platforms-group"]');
+      const betaGroup = document.querySelector('[data-testid="beta-platforms-group"]');
       return {
         visible: Boolean(panel),
-        text: panel ? panel.innerText : ''
+        text: panel ? panel.innerText : '',
+        verifiedText: verifiedGroup ? verifiedGroup.innerText : '',
+        verifiedCount: verifiedGroup ? verifiedGroup.querySelectorAll('[data-platform-tier="VERIFIED"]').length : 0,
+        betaText: betaGroup ? betaGroup.innerText : '',
+        betaCount: betaGroup ? betaGroup.querySelectorAll('[data-platform-tier="BETA"]').length : 0
       };
     });
     assert(
       supportedPanelInfo.visible &&
-        supportedPanelInfo.text.includes('YouTube') &&
-        supportedPanelInfo.text.includes('Netflix') &&
-        supportedPanelInfo.text.includes('巴哈姆特動畫瘋') &&
-        supportedPanelInfo.text.includes('CATCHPLAY+'),
-      '[Popup UX E2E] 點擊「支援清單」按鈕成功展開 18 大主要支援網站清單面板'
+        supportedPanelInfo.verifiedCount === 6 &&
+        supportedPanelInfo.betaCount === 12 &&
+        supportedPanelInfo.verifiedText.includes('YouTube') &&
+        supportedPanelInfo.verifiedText.includes('Bilibili') &&
+        supportedPanelInfo.verifiedText.includes('Vimeo') &&
+        supportedPanelInfo.verifiedText.includes('Twitch') &&
+        supportedPanelInfo.verifiedText.includes('Netflix') &&
+        supportedPanelInfo.verifiedText.includes('巴哈姆特動畫瘋') &&
+        supportedPanelInfo.betaText.includes('Disney+') &&
+        supportedPanelInfo.betaText.includes('CATCHPLAY+'),
+      '[Popup UX E2E] 點擊「支援清單」成功展開分級面板：正式驗證 (6) 與實驗性 Beta (12) 分類完全正確'
     );
 
+    // 驗證點擊支援清單底部「回報此網站支援／適配問題」自動開啟分類回報彈窗並預選 PLATFORM_COMPAT
+    await popupPageA.click('[data-testid="report-site-compat-btn"]');
+    await new Promise((r) => setTimeout(r, 150));
+    const reportModalVisible = await popupPageA.evaluate(() => {
+      const modal = document.querySelector('[data-testid="issue-report-modal"]');
+      const catCompat = document.querySelector('[data-testid="issue-cat-PLATFORM_COMPAT"]');
+      const input = document.querySelector('[data-testid="issue-summary-input"]');
+      return {
+        open: Boolean(modal),
+        compatHighlighted: Boolean(catCompat && catCompat.className.includes('border-emerald-500')),
+        hasSummaryInput: Boolean(input)
+      };
+    });
+    assert(
+      reportModalVisible.open && reportModalVisible.compatHighlighted && reportModalVisible.hasSummaryInput,
+      '[Granular Issue Report E2E] 點擊「回報此網站支援／適配問題」成功開啟分類回報選擇器並預選 PLATFORM_COMPAT'
+    );
+    await popupPageA.click('[data-testid="issue-report-close-btn"]');
+    await new Promise((r) => setTimeout(r, 100));
+
+    // 驗證點擊底部「問題回報」依當前連線模式 (預設 P2P) 預選 P2P_CONNECTION，且輸入之「使用者簡述」100% 同步寫入 GitHub 回報網址與報告內容
+    await popupPageA.click('[data-testid="footer-feedback-btn"]');
+    await new Promise((r) => setTimeout(r, 150));
+    await popupPageA.type('[data-testid="issue-summary-input"]', '測試使用者簡述同步到GitHub回報內容999');
+    const summarySyncCheck = await popupPageA.evaluate(async () => {
+      const catP2p = document.querySelector('[data-testid="issue-cat-P2P_CONNECTION"]');
+      const p2pHighlighted = Boolean(catP2p && catP2p.className.includes('border-emerald-500'));
+      const input = document.querySelector('[data-testid="issue-summary-input"]');
+      const typedVal = input ? input.value : '';
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          {
+            type: 'GET_DIAGNOSTIC_REPORT',
+            payload: {
+              category: 'P2P_CONNECTION',
+              mode: 'P2P',
+              userSummary: typedVal
+            }
+          },
+          resolve
+        );
+      });
+      const md = res?.data?.markdownReport || '';
+      const ghUrl = res?.data?.githubIssueUrl || '';
+      const bodyParam = ghUrl ? new URL(ghUrl).searchParams.get('body') || '' : '';
+      return {
+        p2pHighlighted,
+        inMd: md.includes('測試使用者簡述同步到GitHub回報內容999'),
+        inGhBody: bodyParam.includes('測試使用者簡述同步到GitHub回報內容999'),
+        hasRemovedPrivacyFooter: md.includes('🔒 隱私保護聲明')
+      };
+    });
+    assert(
+      summarySyncCheck.p2pHighlighted &&
+        summarySyncCheck.inMd &&
+        summarySyncCheck.inGhBody &&
+        !summarySyncCheck.hasRemovedPrivacyFooter,
+      '[Granular Issue Report E2E] 底部「問題回報」依選用模式預選 P2P_CONNECTION，且輸入之「使用者簡述」100% 同步寫入 GitHub 回報 body 與剪貼簿報告'
+    );
+    await popupPageA.click('[data-testid="issue-report-close-btn"]');
+    await new Promise((r) => setTimeout(r, 100));
+
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.10.1'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.0'));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -233,7 +307,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.10.1'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.0'));
       if (verSpan) {
         verSpan.click();
         verSpan.click();
@@ -778,6 +852,247 @@ async function runHeadlessUserPersonaTests() {
     assert(
       initSyncWhileWaiting === 0 && initSyncAfterApproved >= 1,
       `[First-Run Update & P2P Approval E2E] 擴充套件更新熱重注後，P2P 審核等待期間不提前鎖死 (${initSyncWhileWaiting})，房主核准瞬間立即觸發初始同步請求 (${initSyncAfterApproved})`
+    );
+
+    // 8.3 驗證 v2.11.1 房間目標影片摘要顯示、觀眾「前往房主目前的影片」按鈕與房主「強制同步當前分頁」回饋
+    await contentionPopupB.reload({ waitUntil: 'domcontentloaded' });
+    await new Promise((r) => setTimeout(r, 400));
+    const guestRoomUiResult = await contentionPopupB.evaluate(() => {
+      const summaryEl = document.querySelector('[data-testid="room-target-video-summary"]');
+      const guestNavBtn = document.querySelector('[data-testid="btn-navigate-room-video"]');
+      return {
+        summaryText: summaryEl ? summaryEl.textContent : '',
+        hasGuestNavBtn: Boolean(guestNavBtn)
+      };
+    });
+
+    await contentionPopupB.evaluate(async () => {
+      await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          {
+            type: 'CS_ROOM_STATE_CHANGED',
+            payload: {
+              roomId: 'ROOM999Z',
+              isHost: true,
+              allowGuestControl: false,
+              serverUrl: 'https://syncine.fly.dev',
+              currentUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+              mode: 'DEFAULT'
+            }
+          },
+          () => resolve()
+        );
+      });
+    });
+    await contentionPopupB.reload({ waitUntil: 'domcontentloaded' });
+    await new Promise((r) => setTimeout(r, 400));
+    const hostRoomUiResult = await contentionPopupB.evaluate(() => {
+      const summaryEl = document.querySelector('[data-testid="room-target-video-summary"]');
+      const forceSyncBtn = document.querySelector('[data-testid="btn-force-sync-tab"]');
+      const guestNavBtn = document.querySelector('[data-testid="btn-navigate-room-video"]');
+      return {
+        summaryText: summaryEl ? summaryEl.textContent : '',
+        hasForceSyncBtn: Boolean(forceSyncBtn),
+        hasGuestNavBtnForHost: Boolean(guestNavBtn)
+      };
+    });
+    assert(
+      guestRoomUiResult.summaryText.includes('YouTube') &&
+        guestRoomUiResult.hasGuestNavBtn === true &&
+        hostRoomUiResult.summaryText.includes('YouTube') &&
+        hostRoomUiResult.summaryText.includes('dQw4w9WgXcQ') &&
+        hostRoomUiResult.hasForceSyncBtn === true &&
+        hostRoomUiResult.hasGuestNavBtnForHost === false,
+      `[v2.11.1 Room UX E2E] 觀眾與房主面板正確顯示脫敏目標影片摘要 (${hostRoomUiResult.summaryText})、觀眾一鍵導航按鈕與房主強制同步按鈕`
+    );
+
+    // =========================================================================
+    // [模組 9] 雙向控制 (allowGuestControl=true) 防乒乓震盪 E2E 實測 (規格 4.2.3)
+    // 重現：房主 10:00 (600s) vs 觀眾跳 20:00 (1200s)、慢速 >1.6s 緩衝 seeked 不反彈、過期心跳不拉回、併發 ACK 收斂
+    // =========================================================================
+    console.log('\n--- [模組 9] 雙向控制防乒乓震盪 (慢速緩衝 seeked 不反彈 / 過期心跳攔截 / 併發 ACK 收斂) E2E ---');
+    // 切換 YouTube 分頁為「具控制權之觀眾 (allowGuestControl = true)」
+    await workerB.evaluate((tabId) => {
+      self.__capturedHostSyncActions = [];
+      chrome.tabs.sendMessage(tabId, {
+        type: 'CS_ROOM_STATE_CHANGED',
+        payload: {
+          roomId: 'OSCIL01',
+          isHost: false,
+          allowGuestControl: true,
+          currentUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          guestAwaitingApproval: false
+        }
+      });
+    }, ytTabId);
+    await new Promise((r) => setTimeout(r, 250));
+
+    // 9.1 測試遠端 SEEK(1200s, seq=5) 遭遇 1.65s 慢速緩衝後才觸發 seeked（超過舊版 1000ms 保護窗）：絕對不可反彈廣播新的 SEEK
+    await workerB.evaluate((tabId) => {
+      self.__capturedHostSyncActions = [];
+      chrome.tabs.sendMessage(tabId, {
+        type: 'CS_SYNC_RECEIVED',
+        payload: {
+          data: {
+            action: 'SEEK',
+            currentTime: 1200,
+            paused: false,
+            timestamp: Date.now(),
+            videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            seq: 5
+          }
+        }
+      });
+    }, ytTabId);
+    await new Promise((r) => setTimeout(r, 1650));
+
+    // 模擬串流分片緩衝完畢後才觸發 seeked（無使用者鍵鼠互動）
+    await coreTestPage.evaluate(() => {
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      if (video) {
+        video.dispatchEvent(new Event('seeked'));
+      }
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    const echoedSeeksAfterSlowBuffer = await workerB.evaluate(() => {
+      return (self.__capturedHostSyncActions || []).filter((m) => m?.action === 'SEEK').length;
+    });
+    assert(
+      echoedSeeksAfterSlowBuffer === 0,
+      `[Anti-Oscillation E2E] 遠端 SEEK(1200s) 經 1.65s 慢速緩衝後觸發 seeked，pendingRemoteSeek 成功吸收且零反彈廣播 (echoCount=${echoedSeeksAfterSlowBuffer})`
+    );
+
+    // 9.2 測試過期序號心跳 (seq=4 < lastAppliedSeq=5，10:00=600s) 抵達：觀眾維持在 1200s 絕不被拉回 600s
+    await workerB.evaluate((tabId) => {
+      chrome.tabs.sendMessage(tabId, {
+        type: 'CS_SYNC_RECEIVED',
+        payload: {
+          data: {
+            action: 'HEARTBEAT',
+            currentTime: 600,
+            paused: false,
+            timestamp: Date.now(),
+            videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            seq: 4
+          }
+        }
+      });
+    }, ytTabId);
+    await new Promise((r) => setTimeout(r, 200));
+    const timeAfterStaleSeqHb = await coreTestPage.evaluate(() => {
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      return video ? video.currentTime : -1;
+    });
+    assert(
+      Math.abs(timeAfterStaleSeqHb - 1200) < 5,
+      `[Anti-Oscillation E2E] 收到過期舊心跳 (600s, seq=4 < 5) 立即丟棄，觀眾穩停於 20:00 (time=${timeAfterStaleSeqHb.toFixed(1)}s)`
+    );
+
+    // 9.3 測試「觀眾主動跳 20:00 (1200s) -> 遭同時併發低序號遠端 SEEK(600s, seq=6) 暫時覆寫 -> 收到自身勝出 CS_SYNC_SEQ_ACK(1200s, seq=7)」立即收斂回 1200s 且零反彈
+    await coreTestPage.evaluate(() => {
+      document.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      if (video) {
+        video.currentTime = 1200;
+        video.dispatchEvent(new Event('seeking'));
+        video.dispatchEvent(new Event('seeked'));
+      }
+    });
+    await new Promise((r) => setTimeout(r, 250));
+
+    // 同毫秒碰撞：房主較早定序之 seq=6 (600s) 暫時將觀眾拉回 600s
+    await workerB.evaluate((tabId) => {
+      self.__capturedHostSyncActions = [];
+      chrome.tabs.sendMessage(tabId, {
+        type: 'CS_SYNC_RECEIVED',
+        payload: {
+          data: {
+            action: 'SEEK',
+            currentTime: 600,
+            paused: false,
+            timestamp: Date.now(),
+            videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            seq: 6
+          }
+        }
+      });
+    }, ytTabId);
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 隨即觀眾收到中心回傳之勝出定序 ACK (seq=7, currentTime=1200)
+    await workerB.evaluate((tabId) => {
+      chrome.tabs.sendMessage(tabId, {
+        type: 'CS_SYNC_SEQ_ACK',
+        payload: {
+          roomId: 'OSCIL01',
+          seq: 7,
+          action: 'SEEK',
+          currentTime: 1200,
+          paused: false
+        }
+      });
+    }, ytTabId);
+    await new Promise((r) => setTimeout(r, 250));
+    const convergedState = await coreTestPage.evaluate(() => {
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      return video ? video.currentTime : -1;
+    });
+    const echoAfterAckConverge = await workerB.evaluate(() => {
+      return (self.__capturedHostSyncActions || []).filter((m) => m?.action === 'SEEK').length;
+    });
+    assert(
+      Math.abs(convergedState - 1200) < 5 && echoAfterAckConverge === 0,
+      `[Anti-Oscillation E2E] 併發雙向跳轉碰撞時，CS_SYNC_SEQ_ACK(seq=7) 立即收斂至勝出進度 1200s (actual=${convergedState.toFixed(1)}s) 且零反彈廣播`
+    );
+
+    // 9.4 重現 Netflix Cadmium 實機遙測情境：收到遠端 SEEK(1300s, paused=false) 後，250ms 觸發播放器內部 pause、400ms 觸發 play (無鍵鼠互動)
+    // 確認在 allowGuestControl=true 時，零假性 PAUSE/PLAY 廣播且零誤報 BG_PLAYBACK_CONFLICT_DETECTED
+    await workerB.evaluate((tabId) => {
+      self.__capturedHostSyncActions = [];
+      self.__capturedConflictCount = 0;
+      if (!self.__conflictSpyBound) {
+        self.__conflictSpyBound = true;
+        chrome.runtime.onMessage.addListener((msg) => {
+          if (msg && msg.type === 'BG_PLAYBACK_CONFLICT_DETECTED') {
+            self.__capturedConflictCount = (self.__capturedConflictCount || 0) + 1;
+          }
+        });
+      }
+      chrome.tabs.sendMessage(tabId, {
+        type: 'CS_SYNC_RECEIVED',
+        payload: {
+          data: {
+            action: 'SEEK',
+            currentTime: 1300,
+            paused: false,
+            timestamp: Date.now(),
+            videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            seq: 8
+          }
+        }
+      });
+    }, ytTabId);
+
+    // 250ms 時播放器內部緩衝觸發 pause，400ms 時緩衝完成觸發 play (皆無 pointerdown/keydown)
+    await new Promise((r) => setTimeout(r, 250));
+    await coreTestPage.evaluate(() => {
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      if (video) video.dispatchEvent(new Event('pause'));
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await coreTestPage.evaluate(() => {
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      if (video) video.dispatchEvent(new Event('play'));
+    });
+    await new Promise((r) => setTimeout(r, 200));
+
+    const netflixPatternRes = await workerB.evaluate(() => ({
+      bouncedActions: (self.__capturedHostSyncActions || []).filter((m) => m?.action === 'PAUSE' || m?.action === 'PLAY').length,
+      conflictReports: self.__capturedConflictCount || 0
+    }));
+    assert(
+      netflixPatternRes.bouncedActions === 0 && netflixPatternRes.conflictReports === 0,
+      `[Netflix Cadmium Anti-Oscillation E2E] allowGuestControl=true 收到遠端跳轉後，250ms 內部 pause 與 400ms play 完全靜默吸收 (bounced=${netflixPatternRes.bouncedActions}, falseConflicts=${netflixPatternRes.conflictReports})`
     );
   } finally {
     if (browserA) await browserA.close();

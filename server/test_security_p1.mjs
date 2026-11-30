@@ -205,7 +205,60 @@ import('./dist/rateLimiter.js').then(({ RateLimiter }) => {
     assert.notStrictEqual(oldRoomId, newRoom.roomId);
     assert.strictEqual(ghostTestManager.getRoom(oldRoomId), undefined, 'D-05: 單人舊房間在房主切換建新房後立即銷毀無洩漏');
     assert.strictEqual(newRoom.members.has('sock-switch-1'), true);
-    console.log('  ✅ [PASS] D-02 / D-05 / D-07 伺服器白名單、防幽靈房間與參數保護全部驗證通過！');
+
+    // P0-3 & P2-1: 同房同用戶唯一連線去重與建房預設權限初始化
+    const dedupManager = new RoomManager();
+    const roomWithPerm = dedupManager.createRoom(
+      'host-sock-1',
+      'host-user-1',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      false,
+      'DEFAULT',
+      'zh-TW',
+      true
+    );
+    assert.strictEqual(roomWithPerm.allowGuestControl, true, 'P2-1: createRoom 支援建房時預設初始化 allowGuestControl = true');
+
+    const joinGuest1 = dedupManager.joinRoom(roomWithPerm.roomId, 'guest-sock-1', 'guest-user-1');
+    assert.strictEqual(joinGuest1.success, true);
+    assert.strictEqual(roomWithPerm.members.size, 2);
+
+    // 同一觀眾 (guest-user-1) 斷線重連換新 socketId (guest-sock-2) 時，自動剔除殘留舊 guest-sock-1
+    const joinGuest1Reconnect = dedupManager.joinRoom(roomWithPerm.roomId, 'guest-sock-2', 'guest-user-1');
+    assert.strictEqual(joinGuest1Reconnect.success, true);
+    assert.strictEqual(roomWithPerm.members.size, 2, 'P0-3: 同房同 userId 觀眾重連後人數不得虛增');
+    assert.strictEqual(roomWithPerm.members.has('guest-sock-1'), false, 'P0-3: 舊觀眾 socketId 應從 room.members 移除');
+    assert.strictEqual(roomWithPerm.members.has('guest-sock-2'), true, 'P0-3: 新觀眾 socketId 應註冊至 room.members');
+    assert.strictEqual(dedupManager.getRoomBySocketId('guest-sock-1'), undefined, 'P0-3: 舊觀眾 socketId 應從 socketToRoom 移除');
+    assert.ok(joinGuest1Reconnect.evictedSocketIds?.includes('guest-sock-1'), 'P0-3: 回傳 evictedSocketIds 供 Socket.IO leave 清理');
+
+    // 未持有效 resumeToken 冒充 hostUserId 加入時，絕不可剔除在線真房主
+    const spoofJoin = dedupManager.joinRoom(roomWithPerm.roomId, 'spoof-sock-1', 'host-user-1', 'invalid-token');
+    assert.strictEqual(spoofJoin.success, true);
+    assert.strictEqual(spoofJoin.isHost, false);
+    assert.strictEqual(roomWithPerm.members.has('host-sock-1'), true, 'P0-3 安全邊界: 偽造房主 userId 無有效憑證時，真房主連線不受影響');
+
+    // 真房主持有效 resumeToken 換新 socketId (host-sock-2) 重連回魂時，自動去重舊 host-sock-1
+    const hostReconnect = dedupManager.joinRoom(
+      roomWithPerm.roomId,
+      'host-sock-2',
+      'host-user-1',
+      roomWithPerm.hostResumeToken
+    );
+    assert.strictEqual(hostReconnect.success, true);
+    assert.strictEqual(hostReconnect.isHost, true);
+    assert.strictEqual(roomWithPerm.members.has('host-sock-1'), false, 'P0-3: 真房主重連後舊 hostSocketId 已去重清理');
+    assert.strictEqual(roomWithPerm.hostSocketId, 'host-sock-2');
+
+    // BS-02: 被置換剔除之舊 socketId (guest-sock-1 / host-sock-1) 後續觸發斷線時，不可觸發寬限倒數或扣減人數
+    const memberCountBeforeStaleDisconnect = roomWithPerm.members.size;
+    const staleGuestDisc = dedupManager.handleDisconnect('guest-sock-1');
+    const staleHostDisc = dedupManager.handleDisconnect('host-sock-1');
+    assert.strictEqual(staleGuestDisc.roomId, undefined, 'BS-02: 已置換之舊觀眾 socketId 後續斷線不影響房間');
+    assert.strictEqual(staleHostDisc.roomId, undefined, 'BS-02: 已置換之舊房主 socketId 後續斷線不觸發房主離線倒數');
+    assert.strictEqual(roomWithPerm.hostDisconnectTimer, undefined, 'BS-02: 舊房主 socketId 斷線不可啟動 hostDisconnectTimer');
+    assert.strictEqual(roomWithPerm.members.size, memberCountBeforeStaleDisconnect, 'BS-02: 舊 socketId 斷線不可扣減有效成員數');
+    console.log('  ✅ [PASS] D-02 / D-05 / D-07 / BS-02 / BS-06 伺服器白名單、唯一連線去重與預設權限全部驗證通過！');
   });
 });
 

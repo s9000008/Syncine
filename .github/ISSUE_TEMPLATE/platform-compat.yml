@@ -1,0 +1,50 @@
+name: "🎬 平台支援與適配異常 (Platform Support & Compatibility)"
+description: "回報支援網站無法偵測 <video>、選集／上下集連播失效、播放控制權衝突 (ERR_PLAYBACK_CONTENTION) 或申請支援新串流平台"
+title: "[Platform Compat] <hostname> - 平台適配問題"
+labels: ["bug", "compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 📌 問題分類與現象描述 (`PLATFORM_COMPAT`)
+        > 💡 若您是由擴充套件點擊「前往 GitHub 開單」跳轉，完整脫敏診斷報告已自動複製至剪貼簿，可直接貼入下方診斷遙測欄位。
+  - type: input
+    id: hostname
+    attributes:
+      label: "目標網域 (僅填純 Hostname，嚴禁包含 pathname / search / hash 或 Token)"
+      description: "例如：www.youtube.com、www.netflix.com、ani.gamer.com.tw"
+      placeholder: "www.example.com"
+    validations:
+      required: true
+  - type: dropdown
+    id: support_status
+    attributes:
+      label: "網站支援狀態 (正式／通用彩蛋／未收錄)"
+      options:
+        - "正式支援 (Official - 18 大官方支援平台)"
+        - "通用彩蛋 (Universal Easter Egg - 三連擊版本號啟用)"
+        - "未收錄 (Unlisted - 申請新增支援串流平台)"
+    validations:
+      required: true
+  - type: textarea
+    id: summary_and_steps
+    attributes:
+      label: "使用者簡述、重現步驟與預期／實際現象"
+      description: "請簡述現象（上限 200 字元）並填寫重現步驟"
+      value: |
+        - **使用者簡述**: 
+        - **重現步驟**:
+          1. 開啟目標影片分頁並啟動 Syncine
+          2. 建立或加入同步觀影房間
+          3. 觸發異常之具體操作：
+        - **預期與實際現象**:
+          - 預期現象：
+          - 實際現象：
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic_telemetry
+    attributes:
+      label: "🧩 執行環境與系統摘要 ＋ 🔍 分類專屬診斷遙測 (PLATFORM_COMPAT)"
+      description: "包含套件版本、瀏覽器與 OS 大類、純 hostname、platformId、支援狀態、playbackConflict 衝突狀態與近 10 筆 CONTENTION 事件"
+      placeholder: "請按 Ctrl+V 貼上 Syncine 自動複製之 PLATFORM_COMPAT 脫敏診斷報告..."

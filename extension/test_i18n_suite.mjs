@@ -197,6 +197,17 @@ for (const file of localeFiles) {
   assert(content.includes('versionHoverHint:'), `${file} 包含 versionHoverHint 版本號懸停提示`);
   assert(content.includes('supportedListBtn:'), `${file} 包含 supportedListBtn 支援清單按鈕翻譯`);
   assert(content.includes('supportedListTitle:'), `${file} 包含 supportedListTitle 支援清單標題翻譯`);
+  assert(content.includes('supportedTierVerifiedTitle:'), `${file} 包含 supportedTierVerifiedTitle 正式驗證支援標題翻譯`);
+  assert(content.includes('supportedTierBetaTitle:'), `${file} 包含 supportedTierBetaTitle 實驗性支援標題翻譯`);
+  assert(content.includes('supportedTierBetaNote:'), `${file} 包含 supportedTierBetaNote Beta 提醒文案翻譯`);
+  assert(content.includes('betaBadge:'), `${file} 包含 betaBadge Beta 徽章翻譯`);
+  assert(content.includes('accessFreeLabel:'), `${file} 包含 accessFreeLabel 免費標籤翻譯`);
+  assert(content.includes('accessPaidLabel:'), `${file} 包含 accessPaidLabel 付費標籤翻譯`);
+  assert(content.includes('reportSiteCompatBtn:'), `${file} 包含 reportSiteCompatBtn 網站適配回報翻譯`);
+  assert(content.includes('reportConnectionQuickBtn:'), `${file} 包含 reportConnectionQuickBtn 連線快捷回報翻譯`);
+  assert(content.includes('syncAnomalyQuickBtn:'), `${file} 包含 syncAnomalyQuickBtn 同步異常快捷回報翻譯`);
+  assert(content.includes('reportTruncatedToast:'), `${file} 包含 reportTruncatedToast 截斷提示翻譯`);
+  assert(content.includes('issueReporter:'), `${file} 包含 issueReporter 分類回報彈窗完整字典`);
   assert(content.includes('diagnosticFallbackTitle:'), `${file} 包含 diagnosticFallbackTitle 診斷標題翻譯`);
 
   // 驗證標準 ReturnCode 在各語系中皆有翻譯
@@ -223,6 +234,8 @@ assert(popupTsx.includes('unsupportedBadge'), 'Popup.tsx 支援紅燈不支援�
 assert(popupTsx.includes('footerFeedbackBtn'), 'Popup.tsx 包含左下角問題回報小按鈕');
 assert(popupTsx.includes('version-hover-hint'), 'Popup.tsx 實作版本號游標懸停即時文字提示');
 assert(popupTsx.includes('supported-platforms-panel'), 'TabStatusBanner.tsx 實作可展開之 18 大主要支援網站清單面板');
+assert(popupTsx.includes('verified-platforms-group') && popupTsx.includes('beta-platforms-group'), 'TabStatusBanner.tsx 實作正式驗證 (VERIFIED) 與實驗性 (BETA) 分層區塊');
+assert(popupTsx.includes('tab-beta-badge'), 'TabStatusBanner.tsx 實作 Beta 平台頂部狀態列輔助徽章');
 
 const bgTs = readModuleTree('src/background');
 assert(bgTs.includes('parseConnectionCode'), 'background/index.ts 引入並使用 parseConnectionCode');

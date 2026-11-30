@@ -1,6 +1,7 @@
 import {
   PlaybackConflictState,
   SyncData,
+  SyncSeqAckMsg,
   getVideoIdentifier,
   getCanonicalVideoUrl,
   isSameVideoOrWebsite,
@@ -18,6 +19,7 @@ import { getStandaloneText } from '../locales/standalone';
 import {
   PlaybackStateProvider,
   findGenericVideoElement,
+  isAdVideoElement,
   resolvePlatformAdapter,
   safePlayVideo
 } from './adapters';
@@ -51,6 +53,21 @@ function isExtensionContextValid(): boolean {
     return typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
   } catch {
     return false;
+  }
+}
+
+/**
+ * 安全發送 MV3 Runtime 單向訊息，吸收無回應通道之 Promise Rejection，避免頁面 Console 出現未捕獲錯誤
+ */
+function safeSendRuntimeMessage(message: Record<string, unknown>): void {
+  if (!isExtensionContextValid() || !chrome.runtime?.sendMessage) return;
+  try {
+    const res = chrome.runtime.sendMessage(message) as unknown as Promise<unknown> | undefined;
+    if (res && typeof (res as any).catch === 'function') {
+      (res as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // 忽略 Extension Context 卸載瞬間之傳送異常
   }
 }
 
@@ -93,6 +110,7 @@ function setupKeepAlivePort(): void {
 let targetVideo: HTMLVideoElement | null = null;
 let programmaticUntilTimestamp = 0;
 let roomState: {
+  roomId?: string;
   isInRoom: boolean;
   isHost: boolean;
   allowGuestControl: boolean;
@@ -109,11 +127,17 @@ let bufferingTimer: ReturnType<typeof setTimeout> | null = null;
 // 房主「已確認卡頓 (>5s)」旗標：期間心跳一律回報 paused:true，避免暫停被下一次心跳抵銷 (規格 9.1)
 let hostStallActive = false;
 let seekDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let seekedBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 let userSeekingResetTimer: ReturnType<typeof setTimeout> | null = null;
 let isUserSeeking = false;
 let wasPlayingBeforeSeek = false;
 let lastSyncedTime = 0;
 let lastRemoteCommandTime = 0;
+// 規格 4.2.3：防雙向控制乒乓震盪狀態追蹤
+let lastAppliedSeq = 0;
+let lastLocalActiveActionTime = 0;
+let hadRemoteOverwriteSinceLocalAction = false;
+let pendingRemoteSeek: { targetTime: number; expiresAt: number } | null = null;
 let roomPlaybackState: 'PLAYING' | 'PAUSED' | 'IDLE' = 'IDLE';
 let lastInitSyncKey = '';
 let hasReceivedInitialSync = false;
@@ -163,6 +187,56 @@ function markProgrammatic(durationMs = 800): void {
 
 function isProgrammatic(): boolean {
   return Date.now() < programmaticUntilTimestamp;
+}
+
+function clearPendingSeekBroadcastTimers(): void {
+  if (seekDebounceTimer) {
+    clearTimeout(seekDebounceTimer);
+    seekDebounceTimer = null;
+  }
+  if (seekedBroadcastTimer) {
+    clearTimeout(seekedBroadcastTimer);
+    seekedBroadcastTimer = null;
+  }
+}
+
+function registerPendingRemoteSeek(targetTime: number): void {
+  pendingRemoteSeek = {
+    targetTime,
+    expiresAt: Date.now() + 8000
+  };
+}
+
+function isSuppressedByPendingRemoteSeek(video: HTMLVideoElement, consumeOnSeeked: boolean): boolean {
+  if (!pendingRemoteSeek) return false;
+  if (Date.now() > pendingRemoteSeek.expiresAt) {
+    pendingRemoteSeek = null;
+    return false;
+  }
+  const nearTarget = Math.abs(video.currentTime - pendingRemoteSeek.targetTime) <= 3.0;
+  if (nearTarget) {
+    if (consumeOnSeeked) {
+      pendingRemoteSeek = null;
+      markProgrammatic(400);
+    }
+    return true;
+  }
+  // 目標時間已遠離遠端跳轉落點 (>3s)，代表已發生新的本地跳轉，解除舊的 pendingRemoteSeek 並放行
+  pendingRemoteSeek = null;
+  return false;
+}
+
+function markLocalActiveAction(): void {
+  lastLocalActiveActionTime = Date.now();
+  hadRemoteOverwriteSinceLocalAction = false;
+}
+
+function resetAntiOscillationState(): void {
+  clearPendingSeekBroadcastTimers();
+  lastAppliedSeq = 0;
+  lastLocalActiveActionTime = 0;
+  hadRemoteOverwriteSinceLocalAction = false;
+  pendingRemoteSeek = null;
 }
 
 function setUserSeekingState(seeking: boolean): void {
@@ -239,7 +313,7 @@ function requestInitialSyncIfNeeded(): void {
 
   const sendInitReq = () => {
     if (!roomState.isInRoom || roomState.isHost || roomState.guestAwaitingApproval || !isExtensionContextValid()) return;
-    chrome.runtime.sendMessage({ type: 'BG_REQUEST_INIT_SYNC' }).catch(() => {});
+    safeSendRuntimeMessage({ type: 'BG_REQUEST_INIT_SYNC' });
   };
 
   sendInitReq();
@@ -281,8 +355,14 @@ function startHeartbeat(): void {
     }
 
     if (isCurrentPlatformAdPlaying()) return;
+    // 規格 4.2.3：房主處於跳轉緩衝或剛執行遠端指令期間暫停發送心跳，避免送出尚未更新之舊進度引發時間對調
+    if (targetVideo.seeking || isUserSeeking || isProgrammatic()) return;
+    if (pendingRemoteSeek) {
+      if (Date.now() <= pendingRemoteSeek.expiresAt) return;
+      pendingRemoteSeek = null;
+    }
 
-    chrome.runtime.sendMessage({
+    safeSendRuntimeMessage({
       type: 'BG_SYNC_STATE',
       data: {
         action: 'HEARTBEAT',
@@ -290,7 +370,8 @@ function startHeartbeat(): void {
         playbackRate: targetVideo.playbackRate,
         paused: targetVideo.paused || hostStallActive,
         timestamp: Date.now(),
-        videoUrl: getCurrentTabCanonicalUrl()
+        videoUrl: getCurrentTabCanonicalUrl(),
+        seq: lastAppliedSeq
       }
     });
   }, 3000);
@@ -353,10 +434,32 @@ function applySyncState(data: SyncData): void {
     return;
   }
 
-  const { action, currentTime: serverSentTime, timestamp: clientSentTimestamp, paused: serverPaused } = data;
+  const { action, currentTime: serverSentTime, timestamp: clientSentTimestamp, paused: serverPaused, seq } = data;
   const clientReceiveTimestamp = Date.now();
 
-  const networkLatency = Math.max(0, (clientReceiveTimestamp - clientSentTimestamp) / 2 / 1000);
+  // 規格 4.2.3：權威單調序號與主動操作心跳寬限窗，防止飛行中舊心跳拉回本地剛發起之主動進度
+  if (typeof seq === 'number') {
+    if (seq < lastAppliedSeq) {
+      console.log(`[Syncine Seq Guard] 捨棄過期封包 (action=${action}, seq=${seq} < lastAppliedSeq=${lastAppliedSeq})`);
+      return;
+    }
+    if (action === 'HEARTBEAT' && seq === lastAppliedSeq && clientReceiveTimestamp - lastLocalActiveActionTime < 3500) {
+      console.log(`[Syncine Seq Guard] 本地剛發起主動操作 (<3.5s)，略過同世代舊心跳 (seq=${seq})`);
+      return;
+    }
+    lastAppliedSeq = seq;
+  } else if (action === 'HEARTBEAT' && clientReceiveTimestamp - lastLocalActiveActionTime < 3500) {
+    console.log('[Syncine Guard] 本地剛發起主動操作 (<3.5s)，略過舊版心跳避免回彈');
+    return;
+  }
+
+  if (action !== 'HEARTBEAT') {
+    hadRemoteOverwriteSinceLocalAction = true;
+  }
+
+  // 延遲補償夾制於 [0, 1.5s]，防範跨電腦系統時鐘誤差導致反覆超標重跳
+  const rawLatency = (clientReceiveTimestamp - clientSentTimestamp) / 2 / 1000;
+  const networkLatency = Math.min(1.5, Math.max(0, Number.isFinite(rawLatency) ? rawLatency : 0));
   const isTargetPaused = action === 'PAUSE' || (action === 'HEARTBEAT' && serverPaused);
   const targetServerTime = serverSentTime + (isTargetPaused ? 0 : networkLatency);
   const localTime = targetVideo.currentTime;
@@ -371,6 +474,8 @@ function applySyncState(data: SyncData): void {
     }
   }
 
+  // 收到遠端權威狀態時立即清除本地排隊中之 seek 廣播計時器，杜絕覆寫後反彈廣播
+  clearPendingSeekBroadcastTimers();
   lastRemoteCommandTime = Date.now();
   hasReceivedInitialSync = true;
   clearInitSyncRetries();
@@ -391,29 +496,42 @@ function applySyncState(data: SyncData): void {
     }
   }
 
+  const activeSeekThreshold = adapter?.id === 'netflix' ? 1.0 : 0.5;
+
   if (action === 'PLAY') {
     roomPlaybackState = 'PLAYING';
-    if (timeDiff > 0.5) {
+    if (timeDiff > activeSeekThreshold) {
+      registerPendingRemoteSeek(targetServerTime);
       applySeek(targetVideo, targetServerTime);
     }
     lastSyncedTime = targetServerTime;
-    applyPlay(targetVideo);
+    if (adapter?.id !== 'netflix' || targetVideo.paused) {
+      applyPlay(targetVideo);
+    }
   } else if (action === 'PAUSE') {
     roomPlaybackState = 'PAUSED';
-    if (timeDiff > 0.5) {
+    if (timeDiff > activeSeekThreshold) {
+      registerPendingRemoteSeek(targetServerTime);
       applySeek(targetVideo, targetServerTime);
     }
     lastSyncedTime = targetServerTime;
-    applyPause(targetVideo);
+    if (adapter?.id !== 'netflix' || !targetVideo.paused) {
+      applyPause(targetVideo);
+    }
   } else if (action === 'SEEK') {
+    registerPendingRemoteSeek(targetServerTime);
     applySeek(targetVideo, targetServerTime);
     lastSyncedTime = targetServerTime;
     if (serverPaused === false) {
       roomPlaybackState = 'PLAYING';
-      applyPlay(targetVideo);
+      if (adapter?.id !== 'netflix' || targetVideo.paused) {
+        applyPlay(targetVideo);
+      }
     } else if (serverPaused === true) {
       roomPlaybackState = 'PAUSED';
-      applyPause(targetVideo);
+      if (adapter?.id !== 'netflix' || !targetVideo.paused) {
+        applyPause(targetVideo);
+      }
     }
   } else if (action === 'HEARTBEAT') {
     if (typeof serverPaused === 'boolean') {
@@ -427,6 +545,7 @@ function applySyncState(data: SyncData): void {
 
     if (timeDiff > 3) {
       console.log(`[Syncine Heartbeat] 時間差為 ${timeDiff.toFixed(2)} 秒 (>3秒)，強制同步位移至: ${targetServerTime}`);
+      registerPendingRemoteSeek(targetServerTime);
       applySeek(targetVideo, targetServerTime);
       lastSyncedTime = targetServerTime;
     } else {
@@ -434,7 +553,42 @@ function applySyncState(data: SyncData): void {
     }
   }
 
+  // 若房主收到觀眾的主動操作，重新起算 3 秒心跳週期，避免剛切進度立即發出過期心跳
+  if (roomState.isHost && action !== 'HEARTBEAT' && isCurrentActiveVideoTab()) {
+    startHeartbeat();
+  }
+
   contentionDetector.recordSyncineEnforcement(roomPlaybackState, false);
+}
+
+function applySyncSeqAck(ack?: SyncSeqAckMsg): void {
+  if (!ack || typeof ack.seq !== 'number' || !roomState.isInRoom) return;
+  const prevSeq = lastAppliedSeq;
+  if (ack.seq <= prevSeq) return;
+  lastAppliedSeq = ack.seq;
+
+  // 若在本機送出主動操作至收到中心 ACK 期間曾遭低序號遠端指令暫時覆寫，收到較高勝出序號時立即無反彈收斂回勝出位置
+  if (
+    hadRemoteOverwriteSinceLocalAction &&
+    targetVideo &&
+    isCurrentActiveVideoTab() &&
+    typeof ack.currentTime === 'number' &&
+    Math.abs(targetVideo.currentTime - ack.currentTime) > 1.5
+  ) {
+    clearPendingSeekBroadcastTimers();
+    markProgrammatic(1500);
+    registerPendingRemoteSeek(ack.currentTime);
+    applySeek(targetVideo, ack.currentTime);
+    lastSyncedTime = ack.currentTime;
+    if (ack.paused === true) {
+      roomPlaybackState = 'PAUSED';
+      applyPause(targetVideo);
+    } else if (ack.paused === false) {
+      roomPlaybackState = 'PLAYING';
+      applyPlay(targetVideo);
+    }
+  }
+  hadRemoteOverwriteSinceLocalAction = false;
 }
 
 // ----------------------------------------------------
@@ -482,14 +636,27 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
-    if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
-
+    if (isCurrentPlatformAdPlaying()) return;
     const isGuestWithoutControl = !roomState.isHost && !roomState.allowGuestControl;
+    // 規格 4.2.3：程式化保護窗內反向衝突穿透僅限無控制權觀眾；房主與具控制權觀眾一律靜默吸收，避免 Netflix Cadmium 內部緩衝恢復 play 反彈廣播
+    if (isProgrammatic() && !(isGuestWithoutControl && roomPlaybackState === 'PAUSED')) return;
+    // 遠端跳轉緩衝期間無鍵鼠互動引發之播放器內部 play 一律吸收，避免引發雙端震盪
+    if (
+      !isGuestWithoutControl &&
+      pendingRemoteSeek &&
+      Date.now() <= pendingRemoteSeek.expiresAt &&
+      !contentionDetector.hasRecentUserInteraction()
+    ) {
+      return;
+    }
+
     if (isGuestWithoutControl) {
       if (roomPlaybackState === 'PAUSED') {
         const hadUserInput = contentionDetector.hasRecentUserInteraction();
         syncContentionContext();
-        reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PLAY', !hadUserInput));
+        const flipState = contentionDetector.recordObservedMediaFlip('PLAY', !hadUserInput);
+        const currentConflict = contentionDetector.getConflictState();
+        reportPlaybackContention(flipState || (currentConflict.reversalCount > 0 ? currentConflict : null));
         if (contentionDetector.shouldThrottleRollback()) {
           console.warn('[Syncine Contention] 偵測到控制權拉扯衝突，暫時節流被動回滾 (PAUSE)');
           return;
@@ -506,10 +673,14 @@ function attachVideoListeners(video: HTMLVideoElement): void {
     }
 
     syncContentionContext();
-    reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PLAY', false));
+    const hostPlayFlip = contentionDetector.recordObservedMediaFlip('PLAY', false);
+    const hostPlayConflict = contentionDetector.getConflictState();
+    reportPlaybackContention(hostPlayFlip || (hostPlayConflict.reversalCount > 0 ? hostPlayConflict : null));
 
     roomPlaybackState = 'PLAYING';
-    chrome.runtime.sendMessage({
+    contentionDetector.recordSyncineEnforcement('PLAYING', false);
+    markLocalActiveAction();
+    safeSendRuntimeMessage({
       type: 'BG_SYNC_STATE',
       data: {
         action: 'PLAY',
@@ -517,7 +688,8 @@ function attachVideoListeners(video: HTMLVideoElement): void {
         playbackRate: video.playbackRate,
         paused: false,
         timestamp: Date.now(),
-        videoUrl: getCurrentTabCanonicalUrl()
+        videoUrl: getCurrentTabCanonicalUrl(),
+        seq: lastAppliedSeq
       }
     });
   });
@@ -528,17 +700,29 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
-    if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
+    if (isCurrentPlatformAdPlaying()) return;
     if (video.seeking || isUserSeeking) return;
+    const isGuestWithoutControl = !roomState.isHost && !roomState.allowGuestControl;
+    // 規格 4.2.3：程式化保護窗內反向衝突穿透僅限無控制權觀眾；房主與具控制權觀眾一律靜默吸收，杜絕 Netflix Cadmium 250ms 緩衝 pause 反彈成假暫停廣播
+    if (isProgrammatic() && !(isGuestWithoutControl && roomPlaybackState === 'PLAYING')) return;
+    if (
+      !isGuestWithoutControl &&
+      pendingRemoteSeek &&
+      Date.now() <= pendingRemoteSeek.expiresAt &&
+      !contentionDetector.hasRecentUserInteraction()
+    ) {
+      return;
+    }
 
     hostStallActive = false;
 
-    const isGuestWithoutControl = !roomState.isHost && !roomState.allowGuestControl;
     if (isGuestWithoutControl) {
       if (roomPlaybackState === 'PLAYING') {
         const hadUserInput = contentionDetector.hasRecentUserInteraction();
         syncContentionContext();
-        reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PAUSE', !hadUserInput));
+        const flipState = contentionDetector.recordObservedMediaFlip('PAUSE', !hadUserInput);
+        const currentConflict = contentionDetector.getConflictState();
+        reportPlaybackContention(flipState || (currentConflict.reversalCount > 0 ? currentConflict : null));
         if (contentionDetector.shouldThrottleRollback()) {
           console.warn('[Syncine Contention] 偵測到控制權拉扯衝突，暫時節流被動回滾 (PLAY)');
           return;
@@ -555,10 +739,14 @@ function attachVideoListeners(video: HTMLVideoElement): void {
     }
 
     syncContentionContext();
-    reportPlaybackContention(contentionDetector.recordObservedMediaFlip('PAUSE', false));
+    const hostPauseFlip = contentionDetector.recordObservedMediaFlip('PAUSE', false);
+    const hostPauseConflict = contentionDetector.getConflictState();
+    reportPlaybackContention(hostPauseFlip || (hostPauseConflict.reversalCount > 0 ? hostPauseConflict : null));
 
     roomPlaybackState = 'PAUSED';
-    chrome.runtime.sendMessage({
+    contentionDetector.recordSyncineEnforcement('PAUSED', false);
+    markLocalActiveAction();
+    safeSendRuntimeMessage({
       type: 'BG_SYNC_STATE',
       data: {
         action: 'PAUSE',
@@ -566,7 +754,8 @@ function attachVideoListeners(video: HTMLVideoElement): void {
         playbackRate: video.playbackRate,
         paused: true,
         timestamp: Date.now(),
-        videoUrl: getCurrentTabCanonicalUrl()
+        videoUrl: getCurrentTabCanonicalUrl(),
+        seq: lastAppliedSeq
       }
     });
   });
@@ -577,10 +766,12 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!targetVideo || !roomState.isInRoom || !isCurrentActiveVideoTab()) return;
+    if (isSuppressedByPendingRemoteSeek(targetVideo, false)) return;
     lastSyncedTime = targetVideo.currentTime;
     const isPaused = wasPlayingBeforeSeek ? false : targetVideo.paused;
+    markLocalActiveAction();
 
-    chrome.runtime.sendMessage({
+    safeSendRuntimeMessage({
       type: 'BG_SYNC_STATE',
       data: {
         action: 'SEEK',
@@ -588,7 +779,8 @@ function attachVideoListeners(video: HTMLVideoElement): void {
         playbackRate: targetVideo.playbackRate,
         paused: isPaused,
         timestamp: Date.now(),
-        videoUrl: getCurrentTabCanonicalUrl()
+        videoUrl: getCurrentTabCanonicalUrl(),
+        seq: lastAppliedSeq
       }
     });
   }
@@ -599,14 +791,19 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
-    if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
+    if (isCurrentPlatformAdPlaying()) return;
 
     const isGuestWithoutControl = !roomState.isHost && !roomState.allowGuestControl;
+    const isDeviatedFromSyncedTime = lastSyncedTime >= 0 && Math.abs(video.currentTime - lastSyncedTime) > 1.5;
+    if (isProgrammatic() && !(isGuestWithoutControl && isDeviatedFromSyncedTime)) return;
+
     if (isGuestWithoutControl) {
-      if (lastSyncedTime >= 0 && Math.abs(video.currentTime - lastSyncedTime) > 1.5) {
+      if (isDeviatedFromSyncedTime) {
         const hadUserInput = contentionDetector.hasRecentUserInteraction();
         syncContentionContext();
-        reportPlaybackContention(contentionDetector.recordObservedMediaFlip('SEEK', !hadUserInput));
+        const flipState = contentionDetector.recordObservedMediaFlip('SEEK', !hadUserInput);
+        const currentConflict = contentionDetector.getConflictState();
+        reportPlaybackContention(flipState || (currentConflict.reversalCount > 0 ? currentConflict : null));
         if (contentionDetector.shouldThrottleRollback()) {
           console.warn('[Syncine Contention] 偵測到控制權拉扯衝突，暫時節流被動進度回滾');
           return;
@@ -628,6 +825,8 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
 
+    if (isSuppressedByPendingRemoteSeek(video, false)) return;
+
     if (!isUserSeeking) {
       syncContentionContext();
       reportPlaybackContention(contentionDetector.recordObservedMediaFlip('SEEK', false));
@@ -637,8 +836,9 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       setUserSeekingState(true);
     }
 
-    if (seekDebounceTimer) clearTimeout(seekDebounceTimer);
+    clearPendingSeekBroadcastTimers();
     seekDebounceTimer = setTimeout(() => {
+      seekDebounceTimer = null;
       broadcastSeek();
     }, 150);
   });
@@ -650,11 +850,13 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
+    if (isSuppressedByPendingRemoteSeek(video, true)) return;
     if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
     if (!roomState.isHost && !roomState.allowGuestControl) return;
 
-    if (seekDebounceTimer) clearTimeout(seekDebounceTimer);
-    setTimeout(() => {
+    clearPendingSeekBroadcastTimers();
+    seekedBroadcastTimer = setTimeout(() => {
+      seekedBroadcastTimer = null;
       broadcastSeek();
       setUserSeekingState(false);
     }, 50);
@@ -676,7 +878,7 @@ function attachVideoListeners(video: HTMLVideoElement): void {
 
       console.log('[Syncine] 房主偵測到嚴重網路卡頓 (>5s)，廣播全房暫停');
       hostStallActive = true;
-      chrome.runtime.sendMessage({
+      safeSendRuntimeMessage({
         type: 'BG_SYNC_STATE',
         data: {
           action: 'PAUSE',
@@ -704,7 +906,7 @@ function attachVideoListeners(video: HTMLVideoElement): void {
         !isCurrentPlatformAdPlaying()
       ) {
         console.log('[Syncine] 房主卡頓恢復，發送 PLAY 恢復全房');
-        chrome.runtime.sendMessage({
+        safeSendRuntimeMessage({
           type: 'BG_SYNC_STATE',
           data: {
             action: 'PLAY',
@@ -733,14 +935,16 @@ function attachVideoListeners(video: HTMLVideoElement): void {
     if (isProgrammatic() || isCurrentPlatformAdPlaying()) return;
     if (!roomState.isHost && !roomState.allowGuestControl) return;
 
-    chrome.runtime.sendMessage({
+    markLocalActiveAction();
+    safeSendRuntimeMessage({
       type: 'BG_SYNC_STATE',
       data: {
         action: video.paused ? 'PAUSE' : 'PLAY',
         currentTime: video.currentTime,
         playbackRate: video.playbackRate,
         paused: video.paused,
-        timestamp: Date.now()
+        timestamp: Date.now(),
+        seq: lastAppliedSeq
       }
     });
   });
@@ -984,9 +1188,14 @@ function startSyncWatchdog(): void {
       handleUrlOrVideoChange('Watchdog URL Change');
     }
 
-    if (!targetVideo || !targetVideo.isConnected) {
+    const needsRebind =
+      !targetVideo ||
+      !targetVideo.isConnected ||
+      isAdVideoElement(targetVideo) ||
+      (!targetVideo.currentSrc && !targetVideo.getAttribute('src') && targetVideo.readyState === 0);
+    if (needsRebind) {
       const v = findVideoElement();
-      if (v) {
+      if (v && v !== targetVideo) {
         attachVideoListeners(v);
         if (roomState.isInRoom && roomState.isHost && isCurrentActiveVideoTab() && !heartbeatTimer) {
           startHeartbeat();
@@ -1029,10 +1238,7 @@ function deactivateContentScript(): void {
   setUserSeekingState(false);
   contentionDetector.reset();
   stopHeartbeat();
-  if (seekDebounceTimer) {
-    clearTimeout(seekDebounceTimer);
-    seekDebounceTimer = null;
-  }
+  resetAntiOscillationState();
   if (syncWatchdogTimer) {
     clearInterval(syncWatchdogTimer);
     syncWatchdogTimer = null;
@@ -1058,6 +1264,22 @@ function deactivateContentScript(): void {
 
 export function bootstrapContentScript(): void {
   if (!hasDom || typeof chrome === 'undefined') return;
+
+  // 同擴充套件執行期防重複注入守衛：避免 manifest 注入與 SW 啟動/onInstalled 熱重注在同分頁重複註冊監聽器
+  const currentRuntimeId = isExtensionContextValid() ? chrome.runtime.id : '';
+  const winAny = window as any;
+  if (
+    currentRuntimeId &&
+    winAny.__syncineBootstrappedRuntimeId === currentRuntimeId &&
+    typeof winAny.__syncineIsAlive === 'function' &&
+    winAny.__syncineIsAlive()
+  ) {
+    return;
+  }
+  if (currentRuntimeId) {
+    winAny.__syncineBootstrappedRuntimeId = currentRuntimeId;
+    winAny.__syncineIsAlive = () => isExtensionContextValid();
+  }
 
   window.addEventListener('pagehide', (event) => {
     if (event.persisted && keepAlivePort) {
@@ -1151,10 +1373,20 @@ export function bootstrapContentScript(): void {
 
     if (type === 'CS_SYNC_RECEIVED') {
       applySyncState(payload.data);
+    } else if (type === 'CS_SYNC_SEQ_ACK') {
+      applySyncSeqAck(payload);
     } else if (type === 'CS_ROOM_STATE_CHANGED') {
       if (payload) {
         const wasAwaitingApproval = Boolean(roomState.guestAwaitingApproval);
+        const roomChanged = Boolean(roomState.roomId && payload.roomId && roomState.roomId !== payload.roomId);
+        const roleChanged = roomState.isInRoom && roomState.isHost !== Boolean(payload.isHost);
+        if (roomChanged) {
+          resetAntiOscillationState();
+        } else if (roleChanged) {
+          pendingRemoteSeek = null;
+        }
         roomState = {
+          roomId: payload.roomId,
           isInRoom: true,
           isHost: payload.isHost,
           allowGuestControl: payload.allowGuestControl,
@@ -1182,6 +1414,7 @@ export function bootstrapContentScript(): void {
         hasReceivedInitialSync = false;
         clearInitSyncRetries();
         hostStallActive = false;
+        resetAntiOscillationState();
         contentionDetector.reset();
         if (bufferingTimer) {
           clearTimeout(bufferingTimer);
@@ -1195,7 +1428,7 @@ export function bootstrapContentScript(): void {
         if (v) attachVideoListeners(v);
       }
       if (targetVideo && roomState.isHost && isCurrentActiveVideoTab()) {
-        chrome.runtime.sendMessage({
+        safeSendRuntimeMessage({
           type: 'BG_SYNC_STATE',
           targetGuestSocketId: payload?.targetGuestSocketId,
           data: {
@@ -1204,7 +1437,8 @@ export function bootstrapContentScript(): void {
             playbackRate: targetVideo.playbackRate,
             paused: targetVideo.paused,
             timestamp: Date.now(),
-            videoUrl: getCurrentTabCanonicalUrl()
+            videoUrl: getCurrentTabCanonicalUrl(),
+            seq: lastAppliedSeq
           }
         });
       }

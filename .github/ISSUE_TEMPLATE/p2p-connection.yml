@@ -1,0 +1,40 @@
+name: "🌐 P2P 與網路連線異常 (P2P & Network Connection)"
+description: "回報 PeerJS 信令失敗 (ERR_P2P_SIGNAL_FAILED)、ICE 打洞逾時 (ERR_P2P_TIMEOUT)、連線中斷 (ERR_P2P_CONNECTION_LOST) 或中繼／自架伺服器無法連線 (ERR_SERVER_*)"
+title: "[P2P Connection] ERR_P2P_TIMEOUT 連線異常回報"
+labels: ["bug", "p2p"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 📌 問題分類與現象描述 (`P2P_CONNECTION`)
+        > 💡 若您是由擴充套件點擊「前往 GitHub 開單」跳轉，完整脫敏診斷報告已自動複製至剪貼簿，可直接貼入下方診斷遙測欄位。
+  - type: input
+    id: error_code
+    attributes:
+      label: "觸發代碼 (Error Code)"
+      description: "例如：ERR_P2P_TIMEOUT、ERR_P2P_SIGNAL_FAILED、ERR_P2P_CONNECTION_LOST、ERR_SERVER_UNREACHABLE、ERR_SERVER_TIMEOUT"
+      placeholder: "ERR_P2P_TIMEOUT"
+    validations:
+      required: true
+  - type: textarea
+    id: summary_and_steps
+    attributes:
+      label: "使用者簡述、重現步驟與預期／實際現象"
+      description: "請簡述網路環境與連線失敗現象（請勿填寫真實 IP 位址）"
+      value: |
+        - **使用者簡述**: 
+        - **重現步驟**:
+          1. 開啟目標影片分頁並選擇連線模式
+          2. 建立或加入房間
+          3. 發生連線逾時或中斷：
+        - **預期與實際現象**:
+          - 預期現象：
+          - 實際現象：
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic_telemetry
+    attributes:
+      label: "🧩 執行環境與系統摘要 ＋ 🔍 分類專屬診斷遙測 (P2P_CONNECTION)"
+      description: "包含套件版本、遮蔽後房號、觸發代碼、退避重試次數 (retryCount)、P2PStatus、ICE 候選者計數摘要 (host / srflx / relay)、近 15 筆 p2pLogger 分階段脫敏日誌與背景 SESSION 事件"
+      placeholder: "請按 Ctrl+V 貼上 Syncine 自動複製之 P2P_CONNECTION 脫敏診斷報告..."

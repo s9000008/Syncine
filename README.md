@@ -12,7 +12,10 @@
 
 ## 🌟 專案特色
 
-* 🎬 **跨平台支援與解耦架構**：現行版本正式支援 **YouTube**、**Bilibili**、**Niconico**、**CATCHPLAY+**、**Netflix**、**Vimeo**、**巴哈姆特動畫瘋**、**Twitch**、**Disney+**、**Prime Video**、**MyVideo**、**LINE TV**、**KKTV**、**Crunchyroll**、**遠傳 friDay 影音**、**Max (HBO Max)**、**愛奇藝 (iQIYI)** 與 **Apple TV+** 等 18 大正版串流影音平台（非官方或高風險站台如 Anime1.me 已移出正式授權，僅置於進階測試彩蛋通用清單）。並實裝「權限預授權與支援名單解耦架構」，透過 `shared/` 單一真理來源控制啟用狀態。
+* 🎬 **跨平台支援與分級解耦架構**：透過 `shared/platforms.ts` 單一真理來源管理 18 大合法串流平台之「權限預授權與支援分級」：
+  * **✅ 正式驗證支援 (6 大主力平台)**：免費平台（**YouTube**、**Bilibili**、**Vimeo**、**Twitch**）與付費／訂閱平台（**Netflix**、**巴哈姆特動畫瘋**）。
+  * **🧪 實驗性支援 Beta (12 大平台)**：**Niconico**、**Disney+**、**Prime Video**、**MyVideo**、**LINE TV**、**KKTV**、**Crunchyroll**、**遠傳 friDay 影音**、**Max (HBO)**、**愛奇藝 (iQIYI)**、**Apple TV+**、**CATCHPLAY+**（已開放連線並於 UI 標註 `Beta`，歡迎回報相容性回饋）。
+  * 非官方或高風險站台（如 Anime1.me）已移出正式授權，僅置於進階測試彩蛋通用清單。
 * ⚡ **5 秒時間容差與單程延遲補償**：被動心跳控制在 5 秒差值內不強制跳轉進度（避免抖動卡頓），大於 5 秒強制定位；主動操作 (`PLAY` / `PAUSE` / `SEEK`) 無視容差強制秒級同步。
 * 🌐 **三大彈性連線架構**：
   1. **⚡ 純端對端直連 (WebRTC P2P Direct)**：免自架伺服器！採用統一 6 碼邀請碼 (`P2P:XXXXXX`) 搭配 Google / Cloudflare 公共 STUN 穿透 NAT，支援多人申請與房主即時審核清單（一鍵允許/拒絕），透過加密星狀拓撲 `RTCDataChannel` 低延遲直連同步。
@@ -40,7 +43,7 @@ Syncine/
 ├── AGENTS.md                       # 專案頂層 Multi-Agent 協作指引
 ├── GEMINI.md                       # 專案核心規範與開發守則
 ├── PRIVACY_POLICY.md               # Chrome Web Store 雙語隱私權政策
-├── Syncine_System_Specification.md # 系統完整開發規格書 (v2.10.1)
+├── Syncine_System_Specification.md # 系統完整開發規格書 (v2.12.0)
 ├── .env.example                    # 專案環境變數範例檔
 ├── README.md                       # 專案完整說明文件
 │

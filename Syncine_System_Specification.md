@@ -1,4 +1,4 @@
-# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.10.1)
+# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.12.0)
 
 > **環境與用途說明**：本文件專為 **Google Antigravity** 及 AI 開發助理設計。內含三模彈性連線架構（預設官方中繼 / 自架 IP 模式 / WebRTC P2P 直連）、核心同步演算法、MV3 Offscreen 載體、保活防禦、邊界條件、WebSocket 通訊協定（Type Definitions）以及未來預期功能規劃。請嚴格依據此規格書進行前後端程式碼生成與維護。
 
@@ -164,9 +164,9 @@ const serverPaused = message.data.paused !== undefined ? message.data.paused : (
 const clientReceiveTimestamp = Date.now();
 const clientSentTimestamp = message.data.timestamp; // 發送端時間戳
 
-// 計算單程網路延遲 (毫秒轉秒)，異常或負數時保護歸零
+// 計算單程網路延遲 (毫秒轉秒)，夾制上限 1.5s 防範跨裝置系統時鐘偏移，異常或負數時歸零
 const rawLatency = (clientReceiveTimestamp - clientSentTimestamp) / 2 / 1000;
-const networkLatency = (rawLatency > 0 && rawLatency < 10) ? rawLatency : 0;
+const networkLatency = Math.min(1.5, Math.max(0, Number.isFinite(rawLatency) ? rawLatency : 0));
 
 // 播放狀態下的 PLAY、HEARTBEAT 與 SEEK 均補償單程網路延遲
 const isPlayingUpdate =
@@ -177,11 +177,33 @@ const targetServerTime = serverSentTime + (isPlayingUpdate ? networkLatency : 0)
 const localTime = video.currentTime;
 const timeDiff = Math.abs(localTime - targetServerTime);
 
-if (message.data.action !== 'HEARTBEAT' || timeDiff > 5) {
-    // 主動指令無視容差，或被動心跳差距大於 5 秒時強制校準時間
+if (message.data.action !== 'HEARTBEAT' || timeDiff > 3) {
+    // 主動指令無視容差，或被動心跳差距大於容差時強制校準時間
     seekPlayer(targetServerTime);
 }
 ```
+
+#### 4.2.3 雙向控制防乒乓震盪與權威單調定序機制 (Anti-Oscillation & Monotonic Sequencing)
+當房主開啟「允許觀眾控制 (`allowGuestControl = true`)」時，高延遲網路或大跨度跳轉緩衝（>1 秒）可能導致舊心跳交錯覆寫、或遠端 `applySeek` 的延遲 `seeked` 事件反彈成新的 `SEEK` 廣播，造成房主與觀眾彼此時間不斷交換（Ping-Pong Oscillation）。系統必須於 **中繼伺服器 (`DEFAULT` / `CUSTOM_IP`)** 與 **WebRTC P2P (`P2P`)** 雙路徑同步落實四層縱深防護：
+
+1. **權威單調序號 (`stateSeq` / `seq`) 與定序回執 (`SYNC_SEQ_ACK`)**：
+   - **中繼模式**：伺服器端 `RoomState.stateSeq`（初始 `0`）為唯一權威定序點。凡收到合法主動控制（`PLAY` / `PAUSE` / `SEEK`，非單播初始化回傳），伺服器執行 `stateSeq += 1`、於廣播封包寫入 `data.seq = stateSeq`，並向發送者單播回傳 `SYNC_SEQ_ACK`（含 `seq`、`action`、`currentTime`、`paused`）。
+   - **P2P 模式**：房主端 Offscreen `PeerJSWebRTCManager.roomStateSeq`（初始 `0`）為唯一權威定序點。房主接收具權限觀眾主動控制或自身發送非單播主動控制時皆執行 `roomStateSeq += 1`、於轉發封包寫入 `seq`，並回傳 `SYNC_SEQ_ACK` 給發起方（觀眾或房主本機 Content Script）；初始化狀態回覆 (`targetPeerId`) 則採單播發送並維持現行 `roomStateSeq` 不遞增。
+   - **過期心跳伺服器／房主端靜默丟棄**：中心點收到 `HEARTBEAT` 時，若 `data.seq < room.stateSeq`（或無 `seq` 之舊版房主於非房主主動操作後 `2500ms` 內送出心跳），**直接靜默丟棄、不轉發**。
+   - **客戶端收斂與併發衝突修正**：客戶端維護 `lastAppliedSeq`：
+     - 凡收到 `data.seq < lastAppliedSeq` 之封包一律丟棄。
+     - 收到 `SYNC_SEQ_ACK` 時推進 `lastAppliedSeq = Math.max(lastAppliedSeq, ack.seq)`；若在本機送出主動操作後至收到 `SYNC_SEQ_ACK` 期間，曾遭較低序號之遠端主動指令暫時覆寫，且 `ack.seq > prevSeq` 確認本機操作勝出，則直接以程式化無反彈方式收斂回 `ack.currentTime`。
+2. **主動操作心跳寬限窗 & 房主緩衝心跳靜音**：
+   - 本機送出主動指令 (`PLAY` / `PAUSE` / `SEEK`) 時記錄 `lastLocalActiveActionTime`。收到 `HEARTBEAT` 且距離 `lastLocalActiveActionTime < 3500ms` 時（且 `seq` 不高於本機已知世代），直接略過該次舊心跳。
+   - 房主心跳迴圈 (`startHeartbeat`) 於 `targetVideo.seeking`、`isUserSeeking`、`pendingRemoteSeek !== null` 或 `isProgrammatic()` 期間必須跳過發送，並在房主收到觀眾主動操作時立即重置 3 秒心跳週期。
+3. **遠端跳轉回彈抑制 (`pendingRemoteSeek` & 計時器清理)**：
+   - `applySyncState` 收到遠端指令時必須立即清除所有排隊中的本地防抖計時器（`seekDebounceTimer` 與 `seekedBroadcastTimer`），避免殘留計時器把剛被覆寫的時間反彈廣播。
+   - 凡執行遠端 `applySeek(targetServerTime)`，註冊 `pendingRemoteSeek = { targetTime, expiresAt: now + 8000 }`（最長覆蓋 8 秒慢網速分片緩衝），搭配 `1000ms` 即時程式化保護窗。
+   - `seeking` / `seeked` 期間若命中 `pendingRemoteSeek`（落點誤差 `<= 3.0s`），直接吸收該事件並於 `seeked` 時清除 `pendingRemoteSeek` 同時附加 `400ms` 程式化保護窗吸收尾隨 `play` 事件，**嚴禁再次呼叫 `broadcastSeek()`**；若進度已遠離遠端目標（`> 3.0s`），則立即解除並正常廣播新操作。
+   - **程式化保護窗嚴格角色隔離 (Programmatic Guard Isolation)**：`play` 與 `pause` 監聽器中的 `isProgrammatic()` 反向衝突穿透僅限「無控制權觀眾 (`isGuestWithoutControl`)」偵測外部擴充套件搶奪時生效；**房主 (`isHost = true`) 與具控制權觀眾 (`allowGuestControl = true`) 於 `isProgrammatic()` 或 `pendingRemoteSeek`（無近期使用者鍵鼠互動）期間，一律嚴格靜默吸收播放器內部緩衝引發之 `pause`／`play` 事件**，杜絕 Netflix Cadmium 換片緩衝（約 `250ms` `pause` → `350~480ms` `play`）被誤判為人工暫停／播放並反向廣播造成雙端 30+ 次震盪與誤報 `ERR_PLAYBACK_CONTENTION`。
+   - **Netflix Cadmium Bridge 零原生回退原則**：當 `SYNCINE_NETFLIX_CMD` 已由 Cadmium API 成功處理 `PLAY` 時，嚴禁於 `250ms` 後對底層 HTML5 `<video>` 直接呼叫 `safePlayVideo(video)`，避免與 Cadmium 內部狀態機互搶；同時 Netflix 收到 `PLAY`/`PAUSE` 時將隱式微調門檻放寬至 `1.0s`，減少不必要的 DRM 緩衝重建。
+4. **延遲補償夾制 (Clock-Skew Guard)**：
+   - 單程延遲補償嚴格限制於 `[0, 1.5]` 秒，避免跨電腦系統時間誤差導致每次心跳反覆觸發強制跳轉。
 
 ---
 
@@ -285,7 +307,7 @@ if (isAlreadyOnVideo) {
 │    一次性宣告所有現行 (18個) 與潛在候選 (8個) 合法串流影音網域          │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 2. 中央平台登錄表 (Central Platform Registry - shared/platforms.ts)   │
-│    單一宣告式 PLATFORM_REGISTRY（含 domains, urlPatterns, enabled）    │
+│    單一宣告式 PLATFORM_REGISTRY（含 domains, enabled, supportTier）    │
 │    唯一衍生 isPlatformActive / isPlatformPermitted / isUrlAllowed      │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 3. 執行期動態控制 (Runtime Early Bailout & Strict Filtering)          │
@@ -299,11 +321,15 @@ if (isAlreadyOnVideo) {
 - **痛點**：Chrome 擴充套件若在版本更新中於 `host_permissions` 新增先前未宣告之 Host，Chrome 瀏覽器會自動停用該擴充套件，並向使用者展示高度戒備之安全權限授權對話框，嚴重影響用戶留存率與更新體驗。
 - **解法**：預先在 `manifest.json` 宣告 8 大潛在合法候選平台網域（LiTV、WeTV、Bilibili 國際版、Dailymotion、Hulu、Peacock、Paramount+、HBO GO Asia）；`CATCHPLAY+` 已完成驗證並轉正納入 18 大正式平台。
 
-#### 5.4.2 中央平台登錄表 (`shared/platforms.ts`) 規範
-前後端共用 `shared/platforms.ts` 單一真理來源（後端透過同步檢查確保 `server/src/shared/platforms.ts` 與根目錄 `shared/platforms.ts` 位元組級完全一致）：
-- **`enabled: true` (現行正式支援平台，共 18 個)**：YouTube、Bilibili、Niconico、CATCHPLAY+、Netflix、Vimeo、巴哈姆特動畫瘋、Twitch、Disney+、Prime Video、MyVideo、LINE TV、KKTV、Crunchyroll、遠傳 friDay 影音、Max、愛奇藝、Apple TV+。
-- **`enabled: false` (候選預宣告平台，共 8 個)**：LiTV、WeTV、Bilibili 國際版 (bilibili.tv)、Dailymotion、Hulu、Peacock、Paramount+、HBO GO Asia（已在 Manifest 註冊授權，尚未開放，處於靜默停用狀態）。
+#### 5.4.2 中央平台登錄表 (`shared/platforms.ts`) 與支援分級規範
+前後端共用 `shared/platforms.ts` 單一真理來源（後端透過同步檢查確保 `server/src/shared/platforms.ts` 與根目錄 `shared/platforms.ts` 位元組級完全一致）。每個平台定義須明確標註 `supportTier: 'VERIFIED' | 'BETA'` 與 `accessType: 'FREE' | 'PAID'`：
+- **`enabled: true` 且 `supportTier: 'VERIFIED'`（正式驗證支援，共 6 個）**：原則上必須確認核心播放與同步相容性通過後方可標註為正式驗證支援：
+  - **免費平台（`accessType: 'FREE'`，4 個）**：YouTube、Bilibili、Vimeo、Twitch。
+  - **付費／訂閱平台（`accessType: 'PAID'`，2 個）**：Netflix、巴哈姆特動畫瘋。
+- **`enabled: true` 且 `supportTier: 'BETA'`（實驗性支援 Beta，共 12 個）**：Niconico、Disney+、Prime Video、MyVideo、LINE TV、KKTV、Crunchyroll、遠傳 friDay 影音、Max (HBO)、愛奇藝 iQIYI、Apple TV+、CATCHPLAY+（維持啟用與白名單放行，但於 UI 明確標註 `Beta` 標籤，鼓勵使用者遇相容性異常時回報）。
+- **`enabled: false` 且 `supportTier: 'BETA'`（候選預宣告平台，共 8 個）**：LiTV、WeTV、Bilibili 國際版 (bilibili.tv)、Dailymotion、Hulu、Peacock、Paramount+、HBO GO Asia（已在 Manifest 註冊授權，尚未開放，處於靜默停用狀態）。
 - **`HIGH_RISK_STREAMING_CATALOG` (非官方／高風險影視清單)**：包含 `Anime1.me`、Gimy 劇迷、楓林網等盜版／高風險網站；完全移出 `manifest.json` 靜態授權與正式支援清單，僅在手動啟用隱藏彩蛋且處於當前使用中分頁 (`activeTab`) 時由使用者手動注入通用播放器支援。
+- **單一衍生輔助查詢**：`shared/platforms.ts` 提供 `getVerifiedPlatforms()` 與 `getBetaPlatforms()` 供 UI 與測試套件直接依單一真理來源分組呈現。
 
 #### 5.4.3 執行期零負載提早返回與 SPA 首頁導航相容 (Zero-Overhead Early Bailout)
 Content Script 注入目標網頁頂層時，以網域級啟用守衛 `isPlatformDomainActive` 搭配路徑級守衛 `isPlatformActive` 控制生命週期：
@@ -320,10 +346,13 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 - **客戶端 Background SW (`isUrlAllowed`)**：所有發起跳轉或廣播之 URL 先透過 `isPrivateOrInternalHost` 封鎖內網 IP 與特殊本機位址，並依 `https:`（或開發自訂環境允許之 `http:`）校驗 `isPlatformActive(targetUrl, unlocked)`。
 - **後端伺服器 (`isServerUrlAllowed`)**：中繼伺服器在 `CREATE_ROOM` 與 `REDIRECT_ROOM` 強制驗證 `https:`（開發例外可由統一函式判斷）、執行 `isPrivateOrInternalHost` SSRF 防禦，並放行 `isPlatformPermitted(targetUrl)`（18 大正式 + 8 大預授權候選平台）或當 `allowUniversal === true` 時經 `isUniversalSupportedUrl(url, allowHttp)` 驗證為公開合法之 HTTP(S) 網址。
 
-#### 5.4.5 控制面板 (Popup UI) 嚴格二元狀態原則
-為維持 UI 乾淨直觀，針對已在 Manifest 宣告但 `enabled: false` 之候選網站：
-- **嚴格維持二元狀態 (Strict Bi-State)**：僅提供「綠燈（已啟用支援）」與「紅燈（不支援）」。
-- **不得展示黃燈或籌備中特殊標籤**：依規格嚴格禁止顯示「即將推出 / 籌備中」之特權樣式或黃色燈號，一律退回標準未支援之紅燈警告，避免干擾使用者判斷。
+#### 5.4.5 控制面板 (Popup UI) 二元狀態原則與支援分級展示
+1. **針對未啟用候選網站 (`enabled: false`) 嚴格維持二元狀態 (Strict Bi-State)**：
+   - 僅提供「綠燈（已啟用支援）」與「紅燈（不支援）」。
+   - 不得展示黃燈或「即將推出／籌備中」特權標籤，一律退回標準未支援之紅燈警告，避免干擾使用者判斷。
+2. **針對已啟用平台 (`enabled: true`) 實施明確之分級展示**：
+   - 頂部狀態列：維持綠燈 `支援` 徽章；若當前分頁命中 `supportTier === 'BETA'` 平台，於狀態列附加 `Beta` 輔助標籤以校準使用者預期。
+   - 展開式「支援清單」面板 (`supported-platforms-panel`)：分為 **「正式驗證支援 (6)」** 與 **「實驗性支援 Beta (12)」** 兩大區塊呈現，並於 Beta 區塊附註相容性回報引導，完整串接第 5.6 節 `PLATFORM_COMPAT` 問題回報機制。
 
 #### 5.4.6 隱藏測試彩蛋 (Triple-Click Easter Egg) 與通用影片方案 (Generic Fallback)
 為便於內部測試與先導體驗，系統實裝隱藏式全開開關：
@@ -379,6 +408,36 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 - Background 維護跨模式（`DEFAULT` / `CUSTOM_IP` / `P2P`）通用脫敏事件環形緩衝區（FIFO 40 筆），與 Offscreen P2P 診斷日誌合併匯出至統一診斷報告 (`GET_P2P_DIAGNOSTIC` / `GET_DIAGNOSTIC_REPORT`)。
 - 當偵測到衝突時，Content Script 透過 `BG_PLAYBACK_CONFLICT_DETECTED` 通知 Background 更新 `roomState.playbackConflict`，Popup 控制面板動態呈現溫和之琥珀色衝突提示橫幅，引導使用者停用同類擴充套件，並可一鍵「複製脫敏衝突報告」或「回報問題至 GitHub」。
 
+#### 5.6.4 分類化問題回報契約、GitHub 統一格式與 UI 進入點規範 (目標版本: v2.11.0)
+為使所有異常反應皆能精準歸檔並統一導向官方 GitHub Issues (`https://github.com/s9000008/Syncine/issues/new`) 處理，系統定義三大業務問題分類與標準化遙測格式：
+
+1. **問題分類與 GitHub Label 映射 (`ReportCategory`)**：
+   - **`PLATFORM_COMPAT`（平台支援與適配異常）**：支援網站無法偵測 `<video>`、選集／上下集連播失效、控制權衝突 (`ERR_PLAYBACK_CONTENTION`)、申請支援新串流平台。
+     - Title：`[Platform Compat] <hostname> - <errorCode | 平台適配問題>` | Labels：`bug,compatibility`
+   - **`SYNC_BEHAVIOR`（影音同步與房間異常）**：Play / Pause / Seek 未同步、心跳 5 秒容差未拉齊、緩衝／廣告保護異常、換集跳轉失敗、60 秒寬限回魂或 30 秒房主轉移異常。
+     - Title：`[Sync Behavior] [<mode>] <errorCode | 同步行為異常>` | Labels：`bug,sync`
+   - **`P2P_CONNECTION`（P2P 與網路連線異常）**：PeerJS 信令失敗 (`ERR_P2P_SIGNAL_FAILED`)、ICE 打洞逾時 (`ERR_P2P_TIMEOUT`)、連線中斷 (`ERR_P2P_CONNECTION_LOST`)、中繼或自架伺服器無法連線 (`ERR_SERVER_*`)。
+     - Title：`[P2P Connection] <errorCode> 連線異常回報` | Labels：`bug,p2p`
+   - **防無效誤報邊界**：`NON_REPORTABLE_ERROR_CODES`（如 `ERR_AUDIT_REJECTED`、`ERR_INVALID_CODE`、`ERR_ROOM_NOT_FOUND`、`ERR_ROOM_FULL` 等正常業務校驗提示）不主動呈現錯誤回報按鈕。
+
+2. **GitHub Issue 統一 Markdown 報告骨架與分類專屬遙測**：
+   - **共同基礎區段**：
+     1. `### 📌 問題分類與現象描述`：回報類別（`ReportCategory`）、選填使用者簡述（經 `sanitizeLog` 脫敏，上限 200 字元）、重現步驟模板、預期與實際現象空白欄。
+     2. `### 🧩 執行環境與系統摘要`：套件版本（`Syncine vX.Y.Z`）、瀏覽器與 OS 大類（不含精細指紋）、連線模式、房間角色與遮蔽後房號（`X7***B2`）、觸發代碼、ISO-8601 時間戳。
+   - **分類專屬遙測區段 (`### 🔍 分類專屬診斷遙測`)**：
+     - `PLATFORM_COMPAT`：僅保留目前分頁 `hostname`（**嚴禁夾帶 pathname / search / hash**）、`platformId` 與支援狀態（正式／通用彩蛋／未收錄）、`playbackConflict` 衝突狀態與近 10 筆 `CONTENTION` 事件。
+     - `SYNC_BEHAVIOR`：房間成員狀態與近 15 筆 `SYNC` / `SESSION` / `CONTENTION` 背景狀態機脫敏事件軌跡（含 `deltaMs` 與狀態翻轉）。
+     - `P2P_CONNECTION`：重試次數、`P2PStatus`、ICE 候選者計數摘要（`host` / `srflx` / `relay`）、近 15 筆 `p2pLogger` 分階段脫敏日誌與背景 `SESSION` 事件。
+   - **URL 長度安全截斷與剪貼簿備援**：預填 URL 之 `body` 參數若超過 `3500` 字元，URL 內自動截斷日誌僅保留摘要與最後 8 筆關鍵事件（標記 `truncated: true`），同時仍將**完整未截斷脫敏報告**寫入剪貼簿並於 Popup 提示使用者可 `Ctrl+V` 補貼。
+   - **GitHub 儲存庫配套**：於 `.github/ISSUE_TEMPLATE/` 建置對應範本（`platform-compat.yml`、`sync-behavior.yml`、`p2p-connection.yml`）以統一人工開單與擴充套件跳轉格式。
+
+3. **Popup UI 五大回報進入點規範（1 常駐分流 ＋ 4 情境快捷）**：
+   - **入口 1（常駐）— 底部 `footerFeedbackBtn`（「問題回報」）**：點擊開啟輕量級「回報分類選擇器」，提供上述 3 大分類單選與 1 欄選填簡述，送出後依選擇組裝對應格式並開啟 GitHub Issue。
+   - **入口 2（情境）— `TabStatusBanner` 展開後之「支援平台清單」底部**：提供「回報此網站支援／適配問題」小型連結，點擊直接預選 `PLATFORM_COMPAT` 並自動注入當前分頁之脫敏 `hostname` 與 `platformId`。
+   - **入口 3（情境）— `TabStatusBanner` 重連／斷線橫幅 (`RECONNECTING` / `DISCONNECTED`)**：橫幅右側配置「回報連線」快捷鈕，點擊直接預選 `P2P_CONNECTION`。
+   - **入口 4（情境）— `ActiveRoomPanel` 房間狀態列**：提供低侵入性「同步異常？」快捷連結（系統未跳錯誤但體感不同步時使用），點擊開啟分類器並預設高亮 `SYNC_BEHAVIOR`。
+   - **入口 5（自動分流）— `DiagnosticActions` 與 `ContentionAlertBanner`**：依 `lastErrorCode` 自動映射分類直達 GitHub（`ERR_P2P_*` / `ERR_SERVER_*` → `P2P_CONNECTION`；`ERR_PLAYBACK_CONTENTION` → `PLATFORM_COMPAT`；其餘同步異常 → `SYNC_BEHAVIOR`），無需二次選擇。
+
 ---
 
 ## 6. Chrome Extension MV3 限制與保活架構 (Keep-Alive)
@@ -386,10 +445,12 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 由於 Chrome Manifest V3 的 Background Service Worker 會在不活動 30 秒後自動休眠，導致長連接中斷，AI 實作時必須包含以下**保活與工作階段還原機制**：
 
 1. **Port 長連接保活**：當任何支援的影片網頁開啟且套件啟用時，Content Script 必須與 Background Script 建立 `chrome.runtime.connect({ name: "syncine-keepalive" })` 通道。只要此通道維持開啟狀態，Service Worker 就不會進入休眠。
-2. **合規 Alarm 喚醒備援**：Background Script 僅於**活躍房間連線期間**註冊 `chrome.alarms`（週期 `periodInMinutes: 0.5`，符合 MV3 最小 0.5 分鐘規範），離開房間或連線結束後立即 `chrome.alarms.clear()`；觸發時執行本機連線狀態健康巡檢與重連補償（依賴 Socket.IO 內建 Engine.IO ping/pong，不向後端發送無接收端之冗餘自訂事件）。
-3. **SW 喚醒非同步 Hydration 防競爭與全狀態持久化**：
-   - Service Worker 啟動時透過單例 `ensureSessionHydrated()` Promise 讀取 `chrome.storage.local` 還原房間狀態；所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）必須先 `await ensureSessionHydrated()`，且所有房內狀態異動（含權限切換與 P2P 連線狀態切換）均須呼叫 `persistRoomSession()` 持久化。
-   - 若還原之工作階段為 `P2P` 模式，SW 喚醒後應自動重啟 Offscreen 連線復原程序而非停留在未觸發重連的 `RECONNECTING` 狀態。
+2. **合規 Alarm 喚醒備援**：Background Script 僅於**活躍房間連線期間**註冊 `chrome.alarms`（週期 `periodInMinutes: 0.5`，符合 MV3 最小 0.5 分鐘規範），離開房間或連線結束後立即 `chrome.alarms.clear()`；觸發時必須先 `await ensureSessionHydrated()` 完成本機工作階段還原後，再執行本機連線狀態健康巡檢與重連補償（依賴 Socket.IO 內建 Engine.IO ping/pong，不向後端發送無接收端之冗餘自訂事件），防止 SW 冷啟動時誤清保活定時器。
+3. **SW 喚醒非同步 Hydration 防競爭與工作階段生命週期隔離**：
+   - 活躍房間狀態 (`syncine_active_session`) 統一持久化於 MV3 原生 **`chrome.storage.session`**（同次瀏覽器開啟期間跨 SW 休眠保留，關閉整個瀏覽器後自動由引擎清除），並附加 `lastActiveAt` 活躍時間戳；`chrome.runtime.onStartup` 啟動時同步清除任何舊版殘留於 `chrome.storage.local` 的 `syncine_active_session`、Badge 與 Alarm。所有依賴 `currentRoomState` 之關鍵訊息處理器（含 `BG_REDIRECT_ROOM`、`BG_NAVIGATE_TO_ROOM_VIDEO`、`BG_TOGGLE_PERMISSION`、`BG_REQUEST_INIT_SYNC`）及 `chrome.alarms.onAlarm` 巡檢均必須先 `await ensureSessionHydrated()`，且所有房內狀態異動均須呼叫 `persistRoomSession()`。
+   - **中繼模式喚醒與斷線復連自動核銷 (BS-01)**：當 Service Worker 喚醒還原中繼工作階段（一律進入 `connectionStatus === 'RECONNECTING'`）或網路斷線後（`connectionStatus === 'DISCONNECTED'`）經由 `chrome.alarms`／Socket 重連新建連線時，**首次 `connect` 事件即必須維持 `connectionStatus = 'RECONNECTING'` 並主動發送 `JOIN_ROOM`（`isReconnecting: true`）核驗房間存活**（不可僅依 `connectCount > 1` 判斷，亦不可於收到 `JOIN_ROOM_SUCCESS` 前提前轉為 `'CONNECTED'` 避免出現短暫假連線綠燈或未入房假在線）；僅於收到 `JOIN_ROOM_SUCCESS` 確認房間存活後才轉移為 `'CONNECTED'` 並持久化。當收到伺服器回傳 `ERR_ROOM_NOT_FOUND` 或 `ERR_ROOM_CLOSED`（包含 `GET_ROOM_MEMBER_COUNT` 查無房間時主動回傳之 `ERR_ROOM_NOT_FOUND`），或喚醒復連失敗／逾時 8 秒未獲 `JOIN_ROOM_SUCCESS`，客戶端必須立即完成「清空 `roomState` 記憶體與 storage → `syncKeepAliveAlarm(false)` → 清除定時器 → `disconnectSocket(false)` 斷開無效 Socket → 廣播重置 UI 回首頁」。
+   - **瀏覽器關閉、背景常駐與休眠四層清理防護 (BS-09)**：監聽 `chrome.windows.onRemoved`，當最後一個瀏覽器視窗關閉（`windows.length === 0`）時自動觸發優雅退房（P2P 通知對方 `ROOM_CLOSED`/`GUEST_LEFT`、中繼發送 `LEAVE_ROOM`）；斷線／重連超過 **3 分鐘 (`SESSION_STALE_TTL_MS = 180000`)** 未恢復活躍時自動靜默清除過期工作階段；開啟 Popup (`GET_ROOM_STATE`) 或 Alarm 巡檢時若為 P2P 模式且 `chrome.offscreen.hasDocument()` 為 `false`，立即清除殘留狀態回首頁。
+   - 若還原之工作階段為 `P2P` 模式且底層 Peer 連線已隨休眠或斷網失效，應立即清理本地房間狀態並回到初始開房／入房畫面，避免房主誤以為仍在開房狀態；同時 Offscreen Peer 管理器於 `close()` 與 `OFFSCREEN_PEER_CREATE_ROOM` 建房時皆須強制重置／同步 `allowGuestControl`，於 `sendApprovalSignal()` 發送 `JOIN_APPROVED` 時必帶最新 `allowGuestControl` 供觀眾初始化權限，且 Offscreen `chrome.runtime.onMessage` 監聽器對未匹配之訊息一律回傳 `false`，杜絕 MV3 訊息通道掛起報錯。
 
 ---
 
@@ -423,7 +484,7 @@ Content Script 採模組化 `VideoPlatformAdapter` 架構（`extension/src/conte
 | 平台 | 清單/選集容器能力偵測選擇器 | 下一部 / 下一集按鈕選擇器 |
 | :--- | :--- | :--- |
 | **YouTube** | `ytd-playlist-panel-renderer, #playlist, .ytd-playlist-panel-renderer, #playlist-items` | `.ytp-next-button, .ytp-prev-button, ytd-playlist-panel-video-renderer, .ytp-autonav-endscreen-upnext-button` |
-| **Bilibili** | `#multi_page, .cur-list, .ep-list-wrapper, .section-ep-wrapper` | `.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .part-item` |
+| **Bilibili** | `#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list`（含 `/bangumi/play/`、`/list/`、`p=` 路由） | `.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .part-item, .video-pod__item, .pod-item, .video-sections-item` |
 | **Niconico** | `[class*="Playlist"], [class*="Series"], [data-anchor-area="playlist"]` | `[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="次の動画"], [class*="Series"] a, [class*="Playlist"] a` |
 | **CATCHPLAY+** | `.episode-list, [class*="episode" i], [data-testid*="episode"]` | `.episode-item, .next-episode, [class*="episode" i], [aria-label*="Next" i], [aria-label*="下一集"]` |
 | **Netflix** | `[data-uia="control-episodes"], [data-uia*="postplay"]` | `[data-uia="control-next"], [data-uia*="next-episode"], .button-nfVideos-next, [data-uia="next-episode-seamless-button"]` |
@@ -471,6 +532,7 @@ export type SyncineEvent =
   | 'REQUEST_CURRENT_STATE'
   | 'REQUEST_INIT_SYNC'
   | 'SYNC_STATE'
+  | 'SYNC_SEQ_ACK'
   | 'REDIRECT_ROOM'
   | 'TOGGLE_PERMISSION'
   | 'GET_ROOM_MEMBER_COUNT'
@@ -485,6 +547,16 @@ export interface SyncData {
   timestamp: number;     // 發送端 Date.now()
   paused?: boolean;      // 播放/暫停旗標
   playbackRate?: number; // 倍速限制範圍: 0.25 <= playbackRate <= 4.0
+  videoUrl?: string;     // 標準化目標影片網址
+  seq?: number;          // 選填：房間權威單調狀態序號（防乒乓震盪與過期心跳覆寫）
+}
+
+export interface SyncSeqAckMsg {
+  roomId?: string;
+  seq: number;
+  action?: 'PLAY' | 'PAUSE' | 'SEEK';
+  currentTime?: number;
+  paused?: boolean;
 }
 
 // 嚴格執行期 Payload 校驗與白名單欄位清理 (前後端共用)
@@ -497,6 +569,7 @@ export interface CreateRoomReq {
   mode: ConnectionMode;
   allowUniversal?: boolean;
   language?: string; // 選填，長度 <= 10，僅供伺服器運行日誌統計，不廣播給其他成員
+  allowGuestControl?: boolean; // 選填，建房時預設是否允許觀眾控制播放/暫停
 }
 
 // 2. 建立房間成功 (Server -> Client) — 前端依 mode / serverUrl 組裝分享碼
@@ -551,9 +624,46 @@ export type P2PDataMessage =
   | { type: 'REQUEST_INIT_SYNC' }
   | { type: 'REQUEST_CURRENT_STATE' }
   | { type: 'SYNC_STATE'; data: SyncData }
+  | { type: 'SYNC_SEQ_ACK'; seq: number; action?: 'PLAY' | 'PAUSE' | 'SEEK'; currentTime?: number; paused?: boolean }
   | { type: 'REDIRECT_ROOM'; targetUrl: string }
   | { type: 'TOGGLE_PERMISSION'; allowGuestControl: boolean }
+  | { type: 'ROOM_CLOSED'; reason?: 'HOST_LEFT' }
+  | { type: 'GUEST_LEFT' }
   | { type: 'MEMBER_COUNT_UPDATE'; count: number };
+
+// 9. 分類化問題回報與診斷匯出契約 (v2.11.0 規格)
+export type ReportCategory = 'PLATFORM_COMPAT' | 'SYNC_BEHAVIOR' | 'P2P_CONNECTION';
+
+export interface DiagnosticReportRequestPayload {
+  category?: ReportCategory; // 未指定時由 Background 依 errorCode 自動推斷
+  errorCode?: string;
+  hostname?: string;         // 僅限純網域 (不含 path/query/hash)
+  platformId?: string;
+  isSupportedSite?: boolean;
+  userSummary?: string;      // 選填一句話現象簡述 (經 sanitizeLog 處理，上限 200 字元)
+}
+
+export interface UnifiedDiagnosticReport {
+  category: ReportCategory;
+  markdownReport: string;    // 完整脫敏 Markdown (供寫入剪貼簿)
+  githubIssueUrl: string;    // 含長度安全截斷保護之 GitHub pre-filled URL
+  errorCode: string;
+  contentionDetected: boolean;
+  truncated?: boolean;       // 當 URL body 超過 3500 字元自動精簡時標記為 true
+}
+
+// 10. 擴充套件內部觀眾一鍵前往房主目標影片訊息契約 (v2.11.1 規格)
+// 邊界規範：僅限觀眾本機當前分頁經 isUrlAllowed 白名單驗證後執行 verifyAndRedirect 本地導航，嚴禁向全房廣播 REDIRECT_ROOM
+export interface NavigateToRoomVideoMsg {
+  type: 'BG_NAVIGATE_TO_ROOM_VIDEO';
+}
+
+export interface NavigateToRoomVideoRes {
+  success: boolean;
+  targetUrl?: string;
+  error?: string;
+  code?: string;
+}
 ```
 
 ---
@@ -606,12 +716,23 @@ export type P2PDataMessage =
    - **單一真理來源燈號標記与可展開支援清單**：全面以 `platforms.ts` 中央註冊表判定支援狀態，當目前分頁為 18 大正式支援平台（或彩蛋解鎖之通用模式平台）之有效播放頁時顯示高亮綠燈與 `[支援]` 徽章；其餘頁面一律顯示紅燈與 `[不支援]` 徽章。點擊分頁狀態橫幅可展開套件內建之「主要支援網站清單」面板（動態列出 18 大正式支援平台並高亮當前所在平台）。
    - **版本號游標懸停提示 (Version Badge Hover Hint)**：當游標移至面板頂部版本號徽章時，即時於介面文字與懸停提示 (`versionHoverHint`) 顯示「連點 3 下可切換實驗性通用網站支援模式」之操作指引。
    - **官方商店導流**：點擊面板底部引擎支援標籤（`Syncine • YouTube / Netflix / Bilibili 與更多`），導向官方純淨 Chrome 線上應用程式商店頁面（不含任何個人帳號或語系尾綴參數）。
-   - **左下角空間極簡化問題回報按鈕**：面板左下角配置低侵入性「`問題回報`」按鈕，一鍵發起 GitHub Issue 並自動整合本機脫敏診斷報告。
+   - **左下角空間極簡化問題回報按鈕**：面板左下角配置低侵入性「`問題回報`」按鈕，並依第 5.6.4 節規格提供分類分流（`PLATFORM_COMPAT` / `SYNC_BEHAVIOR` / `P2P_CONNECTION`）與多情境快捷進入點，統一導向 GitHub Issue 並自動整合本機脫敏診斷報告。
 
 7. **bfcache 頁面快取生命週期適配與沙盒 iframe 注入防護 (bfcache & Sandbox iframe Isolation)**：
    - **全域停用 `all_frames` 與 `match_about_blank`（具跨網域播放器單一特例）**：主 Content Script 一律設定 `all_frames: false` 僅注入頂層視窗，避免注入廣告或沙盒 iframe 觸發 `Unsafe attempt to load URL`；僅針對跨網域嵌入式播放器 `https://static.crunchyroll.com/*` 設定顯式特例 `all_frames: true`（由 `isAllowedPlayerFrame()` 嚴格限定來源）。
    - **Page Lifecycle API (bfcache)**：監聽 `pagehide` 與 `pageshow` 事件。在分頁進入快退快進快取（bfcache）時主動中斷長連接 Port，喚醒時自動重連並恢復房間最新狀態。
    - **主動捕捉 `chrome.runtime.lastError`**：於 `port.onDisconnect` 與後端訊息回呼中顯式存取 `lastError`，消除瀏覽器未捕捉異常警示。
+
+8. **中繼工作階段一致性、跨瀏覽器同步與生命週期防護業務驗收基準 (Session Consistency, Cross-Browser Sync & Lifecycle Defense - v2.12.0, BS-01 ~ BS-09)**：
+   - **BS-01（P0-1 中繼喚醒與斷線復連自動核銷）**：SW 喚醒還原中繼工作階段（`RECONNECTING`）或斷線後（`DISCONNECTED`）經由 Alarm／重連新建連線時，首連皆須維持 `RECONNECTING` 並發送 `JOIN_ROOM (isReconnecting: true)` 核驗存活，僅於收到 `JOIN_ROOM_SUCCESS` 後才轉為 `CONNECTED` 並持久化；`chrome.alarms.onAlarm` 巡檢前必先等待 `ensureSessionHydrated()`；`GET_ROOM_MEMBER_COUNT` 查無房間時伺服器亦須回傳 `ERR_ROOM_NOT_FOUND`。收到 `ERR_ROOM_NOT_FOUND` / `ERR_ROOM_CLOSED` 後，須完成「清空記憶體與 storage → `syncKeepAliveAlarm(false)` → 清除定時器 → 斷開 Socket → 廣播重置 UI 回首頁」。
+   - **BS-02（P0-3 同房同用戶唯一連線去重）**：同一房間內同一 `userId` 同時僅允許 1 條有效 `socketId`（Host 與 Guest 皆適用），置換不計入 `MAX_ROOM_MEMBERS` 上限阻擋，且被移除之舊 `socketId`（由伺服器主動移除 `room.members` 與 `socketToRoom` 並執行 `leave(room.roomId)`）後續斷線不可觸發寬限倒數或人數扣減。當發生同 `userId` 連線置換（`evictedSocketIds.length > 0`）時，略過 `MEMBER_JOINED` 廣播，僅維持 `MEMBER_COUNT_UPDATED` 校準與 `REQUEST_CURRENT_STATE`（若為 Guest）狀態拉取。**安全邊界**：未持有效 `resumeToken` 冒用 `hostUserId` 者強制降級為 Guest，絕不可踢除線上真房主。
+   - **BS-03（P0-2 強制同步當前分頁回饋與冷卻）**：僅當房主停留在有效支援之 HTTP/HTTPS 影片播放頁（非 `isNonVideoBrowsePage`）時按鈕可用；不符條件時按鈕呈 `disabled` 並顯示引導文案。觸發 `BG_REDIRECT_ROOM` 成功後顯示「`同步中... → ✓ 已同步至房間（附純網域/集數摘要）`」並執行 **2 秒防連點冷卻**；失敗則即時解鎖並顯示標準 ReturnCode。
+   - **BS-04（P1-1 房內目標影片展示與觀眾一鍵導航）**：房內面板僅顯示脫敏目標影片摘要（平台名/網域＋短 ID，嚴禁含 query token），未鎖定影片時顯示待機引導（「等待房主開啟影片分頁」）。僅當 `!isHost`、房間已鎖定有效影片、且觀眾 `getVideoIdentifier(activeTabUrl) !== getVideoIdentifier(roomState.currentUrl)` 時，顯示「前往房主目前的影片」按鈕；點擊僅執行 `BG_NAVIGATE_TO_ROOM_VIDEO` 本機白名單導航（經 `isUrlAllowed` + `await verifyAndRedirect`），絕不廣播 `REDIRECT_ROOM`。`verifyAndRedirect` 必須透過 `chrome.tabs.query({ active: true, lastFocusedWindow: true })` 精準定位焦點視窗活躍分頁，切換既有目標分頁時同步聚焦對應視窗，並於 `tabs.update` 失敗（如特殊內部頁受限）時自動降級 `chrome.tabs.create`；P2P 收到 `REDIRECT_ROOM` 與房主 `HEARTBEAT` 合法 `videoUrl` 時須同步更新 `currentRoomState.currentUrl` 並通知 Popup。
+   - **BS-05（P1-2 Bilibili 新版選集連播補強）**：涵蓋 `/bangumi/play/`、`/list/`、`?p=` 及新版 `.video-pod` / `.base-video-sections-v1` 等選集結構；嚴格維持單部獨立影片不誤觸發房間跳轉守衛。
+   - **BS-06（P2-1 預設允許觀眾控制偏好與向下相容）**：建房分頁記憶 `syncine_default_allow_guest_control`（預設 `false`）；P2P 模式於 `close()` 重置 `allowGuestControl = false`，於 `OFFSCREEN_PEER_CREATE_ROOM` 與 Background 雙向同步 `OFFSCREEN_UPDATE_PERMISSION`（含 `true` 與 `false`），並於 `JOIN_APPROVED` → `BG_P2P_GUEST_APPROVED` 完整傳遞 `allowGuestControl` 至觀眾端；Relay 模式支援建房參數初始化且於舊版伺服器回傳 `false` 時自動補發 `TOGGLE_PERMISSION(true)`，同時於 `TOGGLE_PERMISSION` 事件同步通知 Popup 更新開關狀態。
+   - **BS-07（跨瀏覽器 Edge / P2P 通道衛生與巴哈姆特動畫瘋防廣告誤判）**：Offscreen `onMessage` 監聽器僅針對非同步 `OFFSCREEN_PEER_CREATE_ROOM` / `OFFSCREEN_PEER_JOIN_ROOM` 與優雅退房 `OFFSCREEN_CLOSE_P2P` 回傳 `true`，其餘同步與非 Offscreen 訊息皆回傳 `false`，且 Content Script 所有 `chrome.runtime.sendMessage` 皆採 Promise 安全捕捉；巴哈姆特動畫瘋適配器 (`bahamutAdapter`) 啟用 `enablePlayCaptureLock` 過濾廣告 `<video>`，且 `isAdPlaying()` 須在 `#ani_video.vjs-ad-playing` 同時核驗主正片是否已正常播放或廣告容器可見，避免 Edge 追蹤防護攔截廣告腳本（HTTP 401/303）後殘留 `vjs-ad-playing` 造成單向同步失靈；Watchdog 若偵測當前 `targetVideo` 無媒體來源或落入廣告容器，自動切換至有效正片 `<video>`。
+   - **BS-08（P2P 手動優雅退房與零誤報保護）**：房主點擊「離開房間 (`BG_LEAVE_ROOM`)」時，Offscreen 必先對所有活躍連線與待審核連線廣播 `{ type: 'ROOM_CLOSED', reason: 'HOST_LEFT' }` 並預留短暫封包沖刷緩衝後才銷毀連線與 Offscreen Document；`close()` 必先清空 `this.peer` 與 `this.guestConnection` 參照再呼叫 `destroy()`/`close()`，杜絕退房者自身誤觸 `ERR_P2P_CONNECTION_LOST`。觀眾收到 `ROOM_CLOSED` 後立即自動退房清空狀態並以溫和提示樣式顯示 `ERR_ROOM_CLOSED`（屬於 `NON_REPORTABLE_ERROR_CODES`，嚴禁顯示 GitHub 問題回報或診斷複製按鈕）；觀眾手動退房亦先發送 `{ type: 'GUEST_LEFT' }` 讓房主即時扣減在線人數，雙方皆不觸發異常回報。
+   - **BS-09（瀏覽器關閉、背景常駐與休眠後幽靈工作階段四層防護）**：(1) 活躍房間改存 MV3 `chrome.storage.session` 並於 `chrome.runtime.onStartup` 清理舊版磁碟殘留，確保重開瀏覽器必回乾淨首頁；(2) 監聽 `chrome.windows.onRemoved`，最後一個瀏覽器視窗關閉時自動執行優雅退房（解決 Edge 背景常駐／Startup Boost）；(3) 維護 `lastActiveAt` 時間戳，斷線／休眠逾 **3 分鐘 (`180000ms`)** 或 P2P `hasOffscreenDocument() === false` 時靜默核銷幽靈房間；(4) 中繼喚醒還原若首連失敗或送出 `JOIN_ROOM` 後 **8 秒內**未獲 `JOIN_ROOM_SUCCESS` 即自動放棄並靜默回首頁，不觸發異常回報。
 
 ---
 

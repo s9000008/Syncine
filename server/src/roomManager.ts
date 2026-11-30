@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { RoomState, RoomMember, ConnectionMode } from './types';
+import { RoomState, RoomMember, ConnectionMode, SyncData } from './types';
 import { sanitizeLog } from './utils';
 
 export const MAX_ROOM_MEMBERS = 100;
@@ -90,7 +90,8 @@ export class RoomManager {
     currentUrl: string,
     isSelfHosted: boolean,
     mode: ConnectionMode = 'DEFAULT',
-    hostLanguage?: string
+    hostLanguage?: string,
+    allowGuestControl: boolean = false
   ): RoomState {
     // 若此 Socket 已在舊房間中，先自動退出舊房間以防止跨房廣播與記憶體洩漏
     this.leavePreviousRoomIfNeeded(socketId);
@@ -116,9 +117,10 @@ export class RoomManager {
       hostResumeToken,
       hostLanguage,
       currentUrl,
-      allowGuestControl: false,
+      allowGuestControl: Boolean(allowGuestControl),
       isSelfHosted,
       mode,
+      stateSeq: 0,
       members: new Map([[socketId, hostMember]])
     };
 
@@ -138,7 +140,7 @@ export class RoomManager {
     socketId: string,
     userId: string,
     resumeToken?: string
-  ): { success: boolean; room?: RoomState; error?: string; code?: string; isHost?: boolean } {
+  ): { success: boolean; room?: RoomState; error?: string; code?: string; isHost?: boolean; evictedSocketIds?: string[] } {
     const normalizedRoomId = roomId.toUpperCase();
     const room = this.rooms.get(normalizedRoomId);
     if (!room) {
@@ -155,8 +157,13 @@ export class RoomManager {
       resumeToken === room.hostResumeToken
     );
 
+    // 檢查是否為同房既有成員重連 (同 socketId、合法房主回魂，或同 userId 觀眾重連)
+    const hasSameUserMember = Array.from(room.members.values()).some(
+      (m) => m.userId === userId && (!m.isHost || isAuthenticHost)
+    );
+
     // 檢查房間人數上限 (上限 100 人，若為原房成員或合法房主重連回魂則不受限制)
-    const isExistingMember = room.members.has(socketId) || isAuthenticHost;
+    const isExistingMember = room.members.has(socketId) || isAuthenticHost || hasSameUserMember;
     if (!isExistingMember && room.members.size >= MAX_ROOM_MEMBERS) {
       console.warn(`[RoomManager] 房間 ${sanitizeLog(room.roomId)} 已達人數上限 (${MAX_ROOM_MEMBERS} 人)，拒絕新成員加入: ${sanitizeLog(userId)}`);
       return { success: false, error: 'ERR_ROOM_FULL', code: 'ERR_ROOM_FULL' };
@@ -169,19 +176,28 @@ export class RoomManager {
       console.log(`[RoomManager] 成員回歸房間 ${sanitizeLog(room.roomId)}，取消空房銷毀倒數`);
     }
 
+    const evictedSocketIds: string[] = [];
+
+    // 同房同用戶唯一連線去重：清理該 userId (或合法房主舊 hostSocketId) 尚未逾時釋放之殘留 Socket，避免重連瞬間人數虛增
+    for (const [oldSocketId, existingMember] of Array.from(room.members.entries())) {
+      if (oldSocketId === socketId) continue;
+      const shouldEvictHostSocket = isAuthenticHost && (oldSocketId === room.hostSocketId || existingMember.userId === userId);
+      const shouldEvictGuestSocket = !existingMember.isHost && existingMember.userId === userId;
+      if (shouldEvictHostSocket || shouldEvictGuestSocket) {
+        room.members.delete(oldSocketId);
+        if (this.socketToRoom.get(oldSocketId) === room.roomId) {
+          this.socketToRoom.delete(oldSocketId);
+        }
+        evictedSocketIds.push(oldSocketId);
+      }
+    }
+
     // P1 防劫持：只有持有效 resumeToken 者方可申領/恢復 Host 身分
     if (isAuthenticHost) {
       if (room.hostDisconnectTimer) {
         clearTimeout(room.hostDisconnectTimer);
         room.hostDisconnectTimer = undefined;
         console.log(`[RoomManager] 房主驗證憑證成功，取消離線倒數並恢復房主身分: ${sanitizeLog(room.roomId)}`);
-      }
-      // 清理舊連線可能尚未逾時釋放之殘留房主 Socket，避免人數虛增
-      if (room.hostSocketId && room.hostSocketId !== socketId && room.members.has(room.hostSocketId)) {
-        room.members.delete(room.hostSocketId);
-        if (this.socketToRoom.get(room.hostSocketId) === room.roomId) {
-          this.socketToRoom.delete(room.hostSocketId);
-        }
       }
       room.hostSocketId = socketId;
       room.hostUserId = userId;
@@ -207,7 +223,7 @@ export class RoomManager {
     this.socketToRoom.set(socketId, room.roomId);
 
     console.log(`[RoomManager] 使用者 ${sanitizeLog(userId)} (${isHost ? 'Host' : 'Guest'}) 加入房間 ${sanitizeLog(room.roomId)} (當前人數: ${room.members.size})`);
-    return { success: true, room, isHost };
+    return { success: true, room, isHost, evictedSocketIds };
   }
 
   /**
@@ -254,6 +270,42 @@ export class RoomManager {
     if (!room) return false;
     if (room.hostSocketId === socketId) return true;
     return room.allowGuestControl;
+  }
+
+  /**
+   * 權威單調定序與過期心跳攔截 (防雙向控制乒乓震盪，規格 4.2.3)
+   */
+  public applySyncSequence(
+    room: RoomState,
+    senderSocketId: string,
+    data: SyncData,
+    isUnicastInit: boolean = false,
+    now: number = Date.now()
+  ): { forward: boolean; seq: number; shouldAck: boolean } {
+    if (isUnicastInit) {
+      return { forward: true, seq: room.stateSeq, shouldAck: false };
+    }
+
+    if (data.action === 'HEARTBEAT') {
+      if (typeof data.seq === 'number' && data.seq < room.stateSeq) {
+        return { forward: false, seq: room.stateSeq, shouldAck: false };
+      }
+      if (
+        data.seq === undefined &&
+        room.lastActiveActionSocketId &&
+        room.lastActiveActionSocketId !== senderSocketId &&
+        room.lastActiveActionAt &&
+        now - room.lastActiveActionAt < 2500
+      ) {
+        return { forward: false, seq: room.stateSeq, shouldAck: false };
+      }
+      return { forward: true, seq: room.stateSeq, shouldAck: false };
+    }
+
+    room.stateSeq += 1;
+    room.lastActiveActionAt = now;
+    room.lastActiveActionSocketId = senderSocketId;
+    return { forward: true, seq: room.stateSeq, shouldAck: true };
   }
 
   /**

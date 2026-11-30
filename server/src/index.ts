@@ -213,7 +213,8 @@ io.on('connection', (socket: Socket) => {
       cleanUrl,
       isSelfHosted ?? false,
       mode ?? 'DEFAULT',
-      sanitizedLang
+      sanitizedLang,
+      Boolean((payload?.data as any)?.allowGuestControl)
     );
 
     socket.join(room.roomId);
@@ -260,6 +261,12 @@ io.on('connection', (socket: Socket) => {
     }
 
     const room = result.room;
+    const isConnectionReplacement = Boolean(result.evictedSocketIds && result.evictedSocketIds.length > 0);
+    if (result.evictedSocketIds && result.evictedSocketIds.length > 0) {
+      for (const oldSocketId of result.evictedSocketIds) {
+        io.sockets.sockets.get(oldSocketId)?.leave(room.roomId);
+      }
+    }
     socket.join(room.roomId);
 
     socket.emit('JOIN_ROOM_SUCCESS', {
@@ -275,13 +282,15 @@ io.on('connection', (socket: Socket) => {
       }
     });
 
-    // 通知房間其他成員有新進人員 (攜帶 socketId 以利 WebRTC P2P 建立連線)
-    socket.to(room.roomId).emit('MEMBER_JOINED', {
-      userId: data.userId,
-      socketId: socket.id,
-      memberCount: room.members.size,
-      mode: room.mode
-    });
+    // 若非同 userId 連線置換，才通知房間其他成員有新進人員；同用戶重連置換略過 MEMBER_JOINED 廣播以避免事件語意混淆
+    if (!isConnectionReplacement) {
+      socket.to(room.roomId).emit('MEMBER_JOINED', {
+        userId: data.userId,
+        socketId: socket.id,
+        memberCount: room.members.size,
+        mode: room.mode
+      });
+    }
 
     // 廣播最新人數給全房
     io.to(room.roomId).emit('MEMBER_COUNT_UPDATED', { count: room.members.size });
@@ -303,6 +312,8 @@ io.on('connection', (socket: Socket) => {
     const room = roomManager.getRoom(roomId);
     if (room) {
       socket.emit('MEMBER_COUNT_UPDATED', { count: room.members.size });
+    } else {
+      socket.emit('ERROR', { code: 'ERR_ROOM_NOT_FOUND', message: 'ERR_ROOM_NOT_FOUND' });
     }
   });
 
@@ -350,15 +361,26 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
+    const targetId = (payload as any).targetGuestSocketId;
+    const isUnicastInit = Boolean(targetId);
+
+    // 規格 4.2.3：權威單調定序與過期心跳靜默丟棄，杜絕高延遲雙向控制時間交換震盪
+    const seqResult = roomManager.applySyncSequence(actualRoom, socket.id, validatedData, isUnicastInit);
+    if (!seqResult.forward) {
+      return;
+    }
+
     const cleanOutboundPayload: SyncStateMsg = {
       event: 'SYNC_STATE',
       roomId: actualRoom.roomId,
-      data: validatedData
+      data: {
+        ...validatedData,
+        seq: seqResult.seq
+      }
     };
 
     // 若包含目標 Guest Socket ID，代表是單向回傳狀態給新進觀眾
-    if ((payload as any).targetGuestSocketId) {
-      const targetId = (payload as any).targetGuestSocketId;
+    if (isUnicastInit) {
       const targetRoom = roomManager.getRoomBySocketId(targetId);
       if (!targetRoom || targetRoom.roomId !== actualRoom.roomId) {
         console.warn(`[Security Alert] 目標 Socket ${sanitizeLog(targetId)} 不在同一房間內，拒絕單向發送`);
@@ -370,6 +392,16 @@ io.on('connection', (socket: Socket) => {
     } else {
       // 廣播給房間內其他所有成員
       socket.to(actualRoom.roomId).emit('SYNC_STATE', cleanOutboundPayload);
+      // 主動操作回傳權威序號 ACK 給發起方，避免發起方被較舊心跳拉回或併發衝突未收斂
+      if (seqResult.shouldAck) {
+        socket.emit('SYNC_SEQ_ACK', {
+          roomId: actualRoom.roomId,
+          seq: seqResult.seq,
+          action: validatedData.action,
+          currentTime: validatedData.currentTime,
+          paused: validatedData.paused
+        });
+      }
     }
   }, true, 'SYNC');
 

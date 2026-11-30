@@ -13,6 +13,7 @@ export {
   type SyncineEvent,
   type CoViewEvent,
   type SyncData,
+  type SyncSeqAckMsg,
   type JoinRequest,
   type ConnectionStatus,
   type RoomStateInfo,
