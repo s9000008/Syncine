@@ -202,7 +202,7 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 100));
 
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.3'));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -307,7 +307,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.3'));
       if (verSpan) {
         verSpan.click();
         verSpan.click();

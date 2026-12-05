@@ -303,6 +303,10 @@ function requestInitialSyncIfNeeded(): void {
   if (!roomState.isInRoom || roomState.isHost || !targetVideo) return;
   if (roomState.guestAwaitingApproval) return;
   if (!isCurrentActiveVideoTab()) return;
+  // 規格 BS-10：房間尚未鎖定具體影片時，背景隱藏分頁不得主動拉取，避免多開影片分頁引發同步拉取風暴
+  if ((!roomState.currentUrl || isNonVideoBrowsePage(roomState.currentUrl)) && hasDom && document.hidden) {
+    return;
+  }
 
   const effectiveUrl = getEffectivePageUrl();
   const key = `${roomState.currentUrl || ''}::${getVideoIdentifier(effectiveUrl) || effectiveUrl}`;
@@ -313,15 +317,24 @@ function requestInitialSyncIfNeeded(): void {
 
   const sendInitReq = () => {
     if (!roomState.isInRoom || roomState.isHost || roomState.guestAwaitingApproval || !isExtensionContextValid()) return;
+    if (hasReceivedInitialSync) return;
     safeSendRuntimeMessage({ type: 'BG_REQUEST_INIT_SYNC' });
   };
 
-  sendInitReq();
-  if (targetVideo.readyState < 1) {
-    targetVideo.addEventListener('loadedmetadata', () => sendInitReq(), { once: true });
+  // 規格 BS-10：待播放器就緒 (readyState >= 1) 再拉取，杜絕 readyState===0 無效寫入與 loadedmetadata 重複拉取
+  if (targetVideo.readyState >= 1) {
+    sendInitReq();
+  } else {
+    targetVideo.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (!hasReceivedInitialSync) sendInitReq();
+      },
+      { once: true }
+    );
   }
   initSyncRetryTimer1 = setTimeout(() => {
-    if (!hasReceivedInitialSync) sendInitReq();
+    if (!hasReceivedInitialSync && targetVideo && targetVideo.readyState >= 1) sendInitReq();
   }, 1200);
   initSyncRetryTimer2 = setTimeout(() => {
     if (!hasReceivedInitialSync) sendInitReq();
@@ -1427,15 +1440,24 @@ export function bootstrapContentScript(): void {
         const v = findVideoElement();
         if (v) attachVideoListeners(v);
       }
-      if (targetVideo && roomState.isHost && isCurrentActiveVideoTab()) {
+      // 規格 BS-10：若房間已鎖定目標影片，僅允許該目標影片分頁回覆，杜絕房主雙分頁同時回覆打架
+      const effectiveUrl = getEffectivePageUrl();
+      const hasLockedRoomVideo = Boolean(roomState.currentUrl && !isNonVideoBrowsePage(roomState.currentUrl));
+      const matchesLockedTarget = hasLockedRoomVideo
+        ? isSameVideoOrWebsite(effectiveUrl, roomState.currentUrl)
+        : isCurrentActiveVideoTab();
+      if (targetVideo && roomState.isHost && matchesLockedTarget) {
+        const isReconnectingPull = Boolean(payload?.isReconnecting);
+        const effectivePaused = targetVideo.paused || hostStallActive;
         safeSendRuntimeMessage({
           type: 'BG_SYNC_STATE',
           targetGuestSocketId: payload?.targetGuestSocketId,
           data: {
-            action: targetVideo.paused ? 'PAUSE' : 'PLAY',
+            // 規格 BS-10：觀眾斷線回魂改以 HEARTBEAT 容差對齊，避免 0.5s 強制 Seek 造成觀影卡頓
+            action: isReconnectingPull ? 'HEARTBEAT' : effectivePaused ? 'PAUSE' : 'PLAY',
             currentTime: targetVideo.currentTime,
             playbackRate: targetVideo.playbackRate,
-            paused: targetVideo.paused,
+            paused: effectivePaused,
             timestamp: Date.now(),
             videoUrl: getCurrentTabCanonicalUrl(),
             seq: lastAppliedSeq

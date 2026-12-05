@@ -25,9 +25,10 @@ import {
   isSessionStale,
   persistRoomSession,
   setRoomState,
+  touchRoomPlaybackActivity,
   touchRoomSessionActivity
 } from './modules/session';
-import { clearBadgeAndResetSession, initKeepAliveListeners, syncKeepAliveAlarm } from './modules/keepAlive';
+import { clearBadgeAndResetSession, initKeepAliveListeners, setIdleAutoLeaveHandler, syncKeepAliveAlarm } from './modules/keepAlive';
 import { closeOffscreenDocument, hasOffscreenDocument, sendOffscreenMessage } from './modules/offscreenManager';
 import {
   broadcastRoomState,
@@ -89,6 +90,17 @@ const hydrateBackgroundSession = () =>
 // Service Worker 啟動時立即觸發非阻塞還原、保活監聽初始化與已開啟分頁之腳本自癒檢查
 hydrateBackgroundSession().then(() => {
   reinjectExistingVideoTabs();
+});
+setIdleAutoLeaveHandler(() => {
+  performGracefulLeave();
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    chrome.runtime
+      .sendMessage({
+        type: 'CS_CONNECTION_STATUS_CHANGED',
+        payload: { code: 'ERR_ROOM_IDLE_TIMEOUT', error: 'ERR_ROOM_IDLE_TIMEOUT' }
+      })
+      .catch(() => {});
+  }
 });
 initKeepAliveListeners(hydrateBackgroundSession);
 
@@ -161,6 +173,7 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
       .then((res) => {
         if (res?.success) {
           const compositeCode = formatShareCode('P2P', res.roomId);
+          const now = Date.now();
           const nextState: RoomStateInfo = {
             roomId: res.roomId,
             isHost: true,
@@ -172,7 +185,10 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
             connectionStatus: 'CONNECTED',
             connectedPeerCount: 1,
             pendingJoinRequests: [],
-            compositeCode
+            compositeCode,
+            lastActiveAt: now,
+            lastPlaybackActivityAt: now,
+            idleSince: now
           };
           setRoomState(nextState);
           persistRoomSession(nextState);
@@ -225,6 +241,9 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
         if (createSettled) return;
         createSettled = true;
         cleanupCreateListeners();
+        if (!getRoomState()) {
+          disconnectSocket(false);
+        }
         sendResponse({ success: false, error: 'ERR_SERVER_TIMEOUT', code: 'ERR_SERVER_TIMEOUT' });
       }, 6000);
 
@@ -242,6 +261,7 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
             data: { allowGuestControl: true }
           });
         }
+        const now = Date.now();
         const nextState: RoomStateInfo = {
           roomId: res.roomId,
           isHost: true,
@@ -253,7 +273,10 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
           connectionStatus: 'CONNECTED',
           connectedPeerCount: 1,
           compositeCode,
-          resumeToken: res.data?.resumeToken
+          resumeToken: res.data?.resumeToken,
+          lastActiveAt: now,
+          lastPlaybackActivityAt: now,
+          idleSince: now
         };
         setRoomState(nextState);
         persistRoomSession(nextState);
@@ -272,6 +295,9 @@ function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void 
         createSettled = true;
         clearTimeout(createTimer);
         cleanupCreateListeners();
+        if (!getRoomState()) {
+          disconnectSocket(false);
+        }
         const code = err?.code || 'ERR_UNKNOWN';
         sendResponse({ success: false, error: code, code });
       };
@@ -349,6 +375,7 @@ function handleJoinRoom(payload: any, sendResponse: (res: any) => void): void {
         data: {
           userId,
           mode,
+          language: payload?.language,
           resumeToken: existingState?.roomId === roomId ? existingState.resumeToken : undefined
         }
       });
@@ -363,6 +390,9 @@ function handleJoinRoom(payload: any, sendResponse: (res: any) => void): void {
         if (joinSettled) return;
         joinSettled = true;
         cleanupJoinListeners();
+        if (!getRoomState()) {
+          disconnectSocket(false);
+        }
         sendResponse({ success: false, error: 'ERR_SERVER_TIMEOUT', code: 'ERR_SERVER_TIMEOUT' });
       }, 6000);
 
@@ -372,6 +402,7 @@ function handleJoinRoom(payload: any, sendResponse: (res: any) => void): void {
         clearTimeout(joinTimer);
         cleanupJoinListeners();
         const actualMode: ConnectionMode = res.data?.mode || mode;
+        const now = Date.now();
 
         const nextState: RoomStateInfo = {
           roomId: res.roomId,
@@ -384,7 +415,9 @@ function handleJoinRoom(payload: any, sendResponse: (res: any) => void): void {
           connectionStatus: 'CONNECTED',
           connectedPeerCount: 0,
           compositeCode: formatShareCode(actualMode, res.roomId, serverUrl),
-          resumeToken: res.data?.resumeToken
+          resumeToken: res.data?.resumeToken,
+          lastActiveAt: now,
+          lastPlaybackActivityAt: now
         };
         setRoomState(nextState);
         persistRoomSession(nextState);
@@ -407,6 +440,9 @@ function handleJoinRoom(payload: any, sendResponse: (res: any) => void): void {
         joinSettled = true;
         clearTimeout(joinTimer);
         cleanupJoinListeners();
+        if (!getRoomState()) {
+          disconnectSocket(false);
+        }
         const code = err?.code || 'ERR_ROOM_NOT_FOUND';
         sendResponse({ success: false, error: code, code });
       };
@@ -441,7 +477,11 @@ function handleOffscreenDataReceived(syncData: any): void {
       console.warn('[Background Security Drop] 捨棄校驗失敗的 DataChannel 播放同步封包');
       return;
     }
-    touchRoomSessionActivity(currentRoomState);
+    if (validated.action !== 'HEARTBEAT' || validated.paused === false) {
+      touchRoomPlaybackActivity(currentRoomState);
+    } else {
+      touchRoomSessionActivity(currentRoomState);
+    }
     // 觀眾端若收到合法房主心跳或初始無目標頁之有效 videoUrl，自動校準房間 currentUrl 並同步 Popup
     if (
       currentRoomState &&
@@ -478,6 +518,7 @@ function handleOffscreenDataReceived(syncData: any): void {
     }
     if (currentRoomState) {
       currentRoomState.currentUrl = cleanTarget;
+      touchRoomPlaybackActivity(currentRoomState);
       persistRoomSession(currentRoomState);
     }
     verifyAndRedirect(cleanTarget);
@@ -546,7 +587,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             console.warn('[Background] BG_SYNC_STATE 捨棄：尚未加入房間或工作階段已丟失');
             return;
           }
-          touchRoomSessionActivity(room);
+          if (syncData.action !== 'HEARTBEAT' || syncData.paused === false) {
+            touchRoomPlaybackActivity(room);
+          } else {
+            touchRoomSessionActivity(room);
+          }
 
           if (
             room.isHost &&
@@ -613,6 +658,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
               return;
             }
             currentRoomState.currentUrl = cleanTarget;
+            touchRoomPlaybackActivity(currentRoomState);
             persistRoomSession(currentRoomState);
             verifyAndRedirect(cleanTarget);
             broadcastToVideoTabs({
@@ -1059,8 +1105,17 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             clearBadgeAndResetSession(true);
             break;
           }
+          const prevCount = currentRoomState.connectedPeerCount ?? 1;
           currentRoomState.p2pStatus = payload.status;
           currentRoomState.connectedPeerCount = payload.peerCount;
+          if (typeof payload.peerCount === 'number') {
+            if (payload.peerCount >= 2 && prevCount <= 1) {
+              currentRoomState.idleSince = undefined;
+              currentRoomState.lastPlaybackActivityAt = Date.now();
+            } else if (payload.peerCount <= 1 && prevCount >= 2 && !currentRoomState.idleSince) {
+              currentRoomState.idleSince = Date.now();
+            }
+          }
           persistRoomSession(currentRoomState);
           broadcastRoomState(currentRoomState);
         }

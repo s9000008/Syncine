@@ -4,6 +4,8 @@ import { sanitizeLog } from '../../utils/sanitize';
 export const SESSION_STORAGE_KEY = 'syncine_active_session';
 // 斷線／電腦休眠超過 3 分鐘未恢復活躍，即視為過期幽靈工作階段自動靜默核銷
 export const SESSION_STALE_TTL_MS = 3 * 60 * 1000;
+// 房間單人空房、無活躍影片分頁或無播放中活動超過 30 分鐘，自動優雅退房
+export const ROOM_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 /**
  * 密碼學安全隨機 User ID 產生器 (杜絕偽造與預測)
@@ -68,6 +70,80 @@ export function touchRoomSessionActivity(state?: RoomStateInfo | null): void {
   target.lastActiveAt = Date.now();
 }
 
+/**
+ * 刷新有效觀影播放活動時間（僅於主動控制、換片、或 paused===false 播放中心跳呼叫；paused===true 心跳不得呼叫）
+ */
+export function touchRoomPlaybackActivity(state?: RoomStateInfo | null, now: number = Date.now()): void {
+  const target = state !== undefined ? state : currentRoomState;
+  if (!target) return;
+  if (target.connectionStatus === 'DISCONNECTED' || target.connectionStatus === 'RECONNECTING') {
+    return;
+  }
+  target.lastActiveAt = now;
+  target.lastPlaybackActivityAt = now;
+  // 若房內已有 2 人以上且正在活躍播放，解除閒置起點
+  if ((target.connectedPeerCount ?? 1) >= 2) {
+    target.idleSince = undefined;
+  }
+}
+
+export interface RoomIdleEvaluation {
+  shouldLeave: boolean;
+  reason?: 'SOLO_IDLE' | 'NO_VIDEO_TAB_IDLE' | 'PLAYBACK_IDLE';
+  changed: boolean;
+}
+
+/**
+ * 評估房間是否已達客戶端 30 分鐘閒置關房門檻（純函式，便於精準單元測試）
+ * 判定規則 (BS-11)：
+ * 1. 連續 30 分鐘無播放中活動（例如電影演完停格 paused=true 或長時間暫停）-> PLAYBACK_IDLE
+ * 2. 單人空房 (connectedPeerCount <= 1) 持續 30 分鐘 -> SOLO_IDLE
+ * 3. 所有支援影片分頁皆已關閉持續 30 分鐘 -> NO_VIDEO_TAB_IDLE
+ */
+export function evaluateRoomIdleState(
+  room: RoomStateInfo,
+  hasActiveVideoTab: boolean,
+  now: number = Date.now(),
+  idleTimeoutMs: number = ROOM_IDLE_TIMEOUT_MS
+): RoomIdleEvaluation {
+  const prevIdleSince = room.idleSince;
+  const playbackAnchor =
+    typeof room.lastPlaybackActivityAt === 'number' && room.lastPlaybackActivityAt > 0
+      ? room.lastPlaybackActivityAt
+      : typeof room.lastActiveAt === 'number' && room.lastActiveAt > 0
+      ? room.lastActiveAt
+      : now;
+
+  if (!room.lastPlaybackActivityAt) {
+    room.lastPlaybackActivityAt = playbackAnchor;
+  }
+
+  // 1. 檢查全房播放活躍度（電影演完 paused=true 掛著不動滿 30 分鐘即觸發）
+  if (now - playbackAnchor >= idleTimeoutMs) {
+    return { shouldLeave: true, reason: 'PLAYBACK_IDLE', changed: prevIdleSince !== room.idleSince };
+  }
+
+  const isSolo = (room.connectedPeerCount ?? 1) <= 1;
+  const isConditionallyIdle = isSolo || !hasActiveVideoTab;
+
+  if (isConditionallyIdle) {
+    if (typeof room.idleSince !== 'number' || !Number.isFinite(room.idleSince) || room.idleSince <= 0) {
+      room.idleSince = now;
+    }
+    if (now - room.idleSince >= idleTimeoutMs) {
+      return {
+        shouldLeave: true,
+        reason: isSolo ? 'SOLO_IDLE' : 'NO_VIDEO_TAB_IDLE',
+        changed: prevIdleSince !== room.idleSince
+      };
+    }
+  } else if (room.idleSince !== undefined) {
+    room.idleSince = undefined;
+  }
+
+  return { shouldLeave: false, changed: prevIdleSince !== room.idleSince };
+}
+
 export function persistRoomSession(state: RoomStateInfo | null): void {
   if (typeof chrome === 'undefined' || !chrome.storage) return;
   const sessionArea = (chrome.storage as any).session;
@@ -77,6 +153,9 @@ export function persistRoomSession(state: RoomStateInfo | null): void {
     const isHealthy = state.connectionStatus !== 'DISCONNECTED' && state.connectionStatus !== 'RECONNECTING';
     if (isHealthy || !state.lastActiveAt) {
       state.lastActiveAt = Date.now();
+    }
+    if (!state.lastPlaybackActivityAt) {
+      state.lastPlaybackActivityAt = state.lastActiveAt;
     }
     if (sessionArea?.set) {
       sessionArea.set({ [SESSION_STORAGE_KEY]: state });

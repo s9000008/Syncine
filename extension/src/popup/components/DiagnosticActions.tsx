@@ -31,7 +31,10 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
   if (!errorMessage) return null;
 
   const isReportable = lastErrorCode !== 'ERR_AUDIT_REJECTED' && !NON_REPORTABLE_ERROR_CODES.has(lastErrorCode || '');
-  const isNormalInfoNotice = lastErrorCode === 'ERR_ROOM_CLOSED';
+  const isNormalInfoNotice =
+    lastErrorCode === 'ERR_ROOM_CLOSED' ||
+    lastErrorCode === 'ERR_ROOM_IDLE_TIMEOUT' ||
+    lastErrorCode === 'ERR_CONNECTION_REPLACED';
 
   return (
     <div
