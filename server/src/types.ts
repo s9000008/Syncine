@@ -30,7 +30,8 @@ export {
   validateSyncData,
   getVideoIdentifier,
   getCanonicalVideoUrl,
-  isSameVideoOrWebsite
+  isSameVideoOrWebsite,
+  isNonVideoBrowsePage
 } from './shared/protocol';
 
 export {

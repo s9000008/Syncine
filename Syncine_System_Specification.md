@@ -1,4 +1,4 @@
-# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.12.0)
+# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.12.3)
 
 > **環境與用途說明**：本文件專為 **Google Antigravity** 及 AI 開發助理設計。內含三模彈性連線架構（預設官方中繼 / 自架 IP 模式 / WebRTC P2P 直連）、核心同步演算法、MV3 Offscreen 載體、保活防禦、邊界條件、WebSocket 通訊協定（Type Definitions）以及未來預期功能規劃。請嚴格依據此規格書進行前後端程式碼生成與維護。
 
@@ -584,7 +584,9 @@ export interface JoinRoomReq {
   roomId: string;
   userId: string;
   allowUniversal?: boolean;
-  resumeToken?: string; // 斷線回魂申領房主權限之憑證
+  isReconnecting?: boolean; // 斷線回魂標記（觸發房主以被動 HEARTBEAT 容差對齊）
+  resumeToken?: string;     // 斷線回魂申領房主權限之憑證
+  language?: string;        // 選填，BCP 47 長度 <= 10，僅供伺服器運行日誌觀測，絕不廣播給其他成員
 }
 
 // 4. 加入房間成功 (Server -> Client)
@@ -733,6 +735,18 @@ export interface NavigateToRoomVideoRes {
    - **BS-07（跨瀏覽器 Edge / P2P 通道衛生與巴哈姆特動畫瘋防廣告誤判）**：Offscreen `onMessage` 監聽器僅針對非同步 `OFFSCREEN_PEER_CREATE_ROOM` / `OFFSCREEN_PEER_JOIN_ROOM` 與優雅退房 `OFFSCREEN_CLOSE_P2P` 回傳 `true`，其餘同步與非 Offscreen 訊息皆回傳 `false`，且 Content Script 所有 `chrome.runtime.sendMessage` 皆採 Promise 安全捕捉；巴哈姆特動畫瘋適配器 (`bahamutAdapter`) 啟用 `enablePlayCaptureLock` 過濾廣告 `<video>`，且 `isAdPlaying()` 須在 `#ani_video.vjs-ad-playing` 同時核驗主正片是否已正常播放或廣告容器可見，避免 Edge 追蹤防護攔截廣告腳本（HTTP 401/303）後殘留 `vjs-ad-playing` 造成單向同步失靈；Watchdog 若偵測當前 `targetVideo` 無媒體來源或落入廣告容器，自動切換至有效正片 `<video>`。
    - **BS-08（P2P 手動優雅退房與零誤報保護）**：房主點擊「離開房間 (`BG_LEAVE_ROOM`)」時，Offscreen 必先對所有活躍連線與待審核連線廣播 `{ type: 'ROOM_CLOSED', reason: 'HOST_LEFT' }` 並預留短暫封包沖刷緩衝後才銷毀連線與 Offscreen Document；`close()` 必先清空 `this.peer` 與 `this.guestConnection` 參照再呼叫 `destroy()`/`close()`，杜絕退房者自身誤觸 `ERR_P2P_CONNECTION_LOST`。觀眾收到 `ROOM_CLOSED` 後立即自動退房清空狀態並以溫和提示樣式顯示 `ERR_ROOM_CLOSED`（屬於 `NON_REPORTABLE_ERROR_CODES`，嚴禁顯示 GitHub 問題回報或診斷複製按鈕）；觀眾手動退房亦先發送 `{ type: 'GUEST_LEFT' }` 讓房主即時扣減在線人數，雙方皆不觸發異常回報。
    - **BS-09（瀏覽器關閉、背景常駐與休眠後幽靈工作階段四層防護）**：(1) 活躍房間改存 MV3 `chrome.storage.session` 並於 `chrome.runtime.onStartup` 清理舊版磁碟殘留，確保重開瀏覽器必回乾淨首頁；(2) 監聽 `chrome.windows.onRemoved`，最後一個瀏覽器視窗關閉時自動執行優雅退房（解決 Edge 背景常駐／Startup Boost）；(3) 維護 `lastActiveAt` 時間戳，斷線／休眠逾 **3 分鐘 (`180000ms`)** 或 P2P `hasOffscreenDocument() === false` 時靜默核銷幽靈房間；(4) 中繼喚醒還原若首連失敗或送出 `JOIN_ROOM` 後 **8 秒內**未獲 `JOIN_ROOM_SUCCESS` 即自動放棄並靜默回首頁，不觸發異常回報。
+   - **BS-10（中繼模式目標影片雙向校準、初始化拉取收斂與回魂容差對齊）**：
+     1. **伺服器 `currentUrl` 自動回寫**：當房主發送合法 `SYNC_STATE` 且 `actualRoom.currentUrl` 為空或屬非影片瀏覽頁（`isNonVideoBrowsePage`）時，若 `validatedData.videoUrl` 通過 `isServerUrlAllowed` 校驗，伺服器自動將其回寫至 `actualRoom.currentUrl`；中繼端 `socketClient.ts` 同步補齊與 P2P 一致之 `currentRoomState.currentUrl` 校準邏輯，確保觀眾入房與 Popup 目標摘要即時一致。
+     2. **`REQUEST_INIT_SYNC` 去重與 `readyState` 防護**：觀眾端 `requestInitialSyncIfNeeded()` 若 `targetVideo.readyState < 1`，應等待 `loadedmetadata` 就緒後再送出初始化拉取，且 `loadedmetadata` 與重試計時器皆須受 `!hasReceivedInitialSync` 守衛約束；當 `roomState.currentUrl` 尚未鎖定具體影片時，背景分頁（`document.hidden`）不得主動發起拉取；房主端處理 `CS_REQUEST_CURRENT_STATE` 時若房間已鎖定具體影片，僅允許與目標影片相符之分頁回覆；伺服器端對單一 Socket 之 `REQUEST_INIT_SYNC` 實施 **400ms 節流**與 10 秒內突發告警（`SYNC_PULL_BURST`）。
+     3. **斷線回魂平滑對齊**：`JOIN_ROOM` 攜帶 `isReconnecting: true` 時，伺服器於 `REQUEST_CURRENT_STATE` 附帶 `isReconnecting: true`；房主回覆改採 `action: 'HEARTBEAT'`（附 `paused` 狀態），使短暫閃斷回魂之觀眾套用被動容差而免於 0.5 秒強制 Seek 重新緩衝。
+   - **BS-11（雙端主動斷線矩陣與 30 分鐘閒置優雅關房）**：
+     1. **杜絕孤兒連線與重連競態**：中繼建房 (`CREATE_ROOM`)／入房 (`JOIN_ROOM`) 失敗或 6 秒逾時且無現存房間（`getRoomState() === null`）時，客戶端立即執行 `disconnectSocket(false)`；`keepAlive.ts` 巡檢時若偵測 `socket.active === true`（Socket.IO 正在自動重連），禁止強制呼叫 `initSocketConnection()` 斬斷進行中之握手；`disconnectSocket(true)` 發送 `LEAVE_ROOM` 後給予 **80ms 緩衝沖刷**再呼叫 `socket.disconnect()`。
+     2. **客戶端 30 分鐘閒置優雅退房（中繼／P2P 共用）**：於 `RoomStateInfo` 持久化 `idleSince` 與 `lastPlaybackActivityAt`。僅「主動操作（`PLAY`/`PAUSE`/`SEEK`/`REDIRECT_ROOM`）」與「播放中心跳（`HEARTBEAT` 且 `paused === false`）」刷新播放活躍時間，**`paused === true`（含片尾停格）心跳不重置閒置計時**。`keepAlive.ts` 每 30 秒巡檢時，凡滿足「單人空房（`connectedPeerCount <= 1`）持續 30 分鐘」、「已無任何開啟中之支援影片分頁持續 30 分鐘」或「全房無播放活動持續 30 分鐘」，即自動執行 `performGracefulLeave()` 優雅退房。
+     3. **伺服器端防禦性主動斷線與防迴圈契約**：(a) 連線後 **60 秒**未加入任何房間（或退房後 60 秒未再入房）送出 `ERR_IDLE_SOCKET` 並主動斷開；(b) 同 `userId` 去重置換產生之 `evictedSocketIds` 送出 `ERR_CONNECTION_REPLACED` 並主動斷開；(c) 房間持續單人或無有效播放活動滿 **60 分鐘**（作為舊版客戶端兜底安全網）廣播 `ERR_ROOM_IDLE_TIMEOUT` 銷毀房間並斷開殘留連線。客戶端收到終止型錯誤碼（`ERR_ROOM_NOT_FOUND`、`ERR_ROOM_CLOSED`、`ERR_ROOM_IDLE_TIMEOUT`、`ERR_CONNECTION_REPLACED`、`ERR_IDLE_SOCKET`、`ERR_RATE_LIMITED`）或 `disconnect` reason 為 `io server disconnect` 時，必須立即清空房間狀態與 Alarm，禁止再次自動重連；其中 `ERR_ROOM_IDLE_TIMEOUT`、`ERR_CONNECTION_REPLACED`、`ERR_IDLE_SOCKET` 歸類為非故障提示碼（`NON_REPORTABLE_ERROR_CODES`）。
+   - **BS-12（伺服器零依賴結構化 `logfmt` 日誌與零權限區域／語系觀測）**：
+     1. 伺服器導入零外部依賴日誌模組 `server/src/logger.ts`，支援 `LOG_FORMAT=logfmt|json`（預設 `logfmt`，兼顧 Grafana Loki `| logfmt` 解析與人類可讀性）與 `LOG_LEVEL=error|warn|info|debug`。
+     2. 統一標準事件碼（`CONN_*`、`ROOM_*`、`SYNC_PULL_*`、`SEC_*`、`RATE_*`），單行自帶關鍵上下文（`room`、`user`、`sid`、`role`、`lang`、`edge`、`ver`、`reason`、`aliveSec`、`rttMs`），並對所有值強制執行 `sanitizeLog()` 清毒且內建敏感鍵黑名單（嚴禁輸出 IP、`resumeToken` 與原始 URL query；影片改記 `getVideoIdentifier()` 脫敏摘要）。
+     3. 零額外瀏覽器權限觀測：補齊 `JOIN_ROOM` 選填 `language`（BCP 47 驗證，僅供日誌觀測不廣播）；伺服器於連線握手讀取基礎設施邊緣節點標頭 `fly-region`（3 碼 Edge POP 機場代碼，相容 `cf-ipcountry`）與客戶端純版本號 `auth.version`，實現匿名化區域分布與延遲觀測。
 
 ---
 

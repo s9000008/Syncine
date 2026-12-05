@@ -5,9 +5,16 @@ import path from 'path';
 import { Server, Socket } from 'socket.io';
 import dotenv from 'dotenv';
 import cors from 'cors';
-import { RoomManager } from './roomManager';
+import { RoomManager, DEFAULT_ROOM_IDLE_TIMEOUT_MS } from './roomManager';
 import { RateLimiter } from './rateLimiter';
 import { sanitizeLog, checkNodeSecurityVersion, extractClientIp } from './utils';
+import {
+  extractClientVersion,
+  extractEdgeRegion,
+  formatVideoLogSummary,
+  logEvent,
+  sanitizeBcp47Lang
+} from './logger';
 import {
   CreateRoomReq,
   JoinRoomReq,
@@ -17,7 +24,8 @@ import {
   CreateRoomRes,
   validateSyncData,
   isServerUrlAllowed,
-  getCanonicalVideoUrl
+  getCanonicalVideoUrl,
+  isNonVideoBrowsePage
 } from './types';
 
 dotenv.config();
@@ -33,6 +41,26 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const ALLOWED_ORIGINS = CORS_ORIGIN === '*'
   ? null
   : CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+
+const IDLE_SOCKET_TIMEOUT_MS = Math.max(
+  1000,
+  Number.parseInt(process.env.IDLE_SOCKET_TIMEOUT_MS || '60000', 10) || 60000
+);
+const ROOM_IDLE_TIMEOUT_MS = DEFAULT_ROOM_IDLE_TIMEOUT_MS;
+const INIT_SYNC_THROTTLE_MS = 400;
+const INIT_SYNC_BURST_WINDOW_MS = 10_000;
+const INIT_SYNC_BURST_THRESHOLD = 3;
+
+interface SocketTelemetry {
+  connectedAt: number;
+  edge: string;
+  ver: string;
+  userId?: string;
+  lang?: string;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  lastInitSyncAt?: number;
+  initSyncTimestamps: number[];
+}
 
 function validateCorsOrigin(
   origin: string | undefined,
@@ -59,7 +87,12 @@ app.use(cors({ origin: validateCorsOrigin }));
 app.use((req, res, next) => {
   const encoding = req.headers['content-encoding'];
   if (encoding) {
-    console.warn(`[Security Alert] 拒絕帶有 Content-Encoding 的非預期 HTTP 請求 (${sanitizeLog(encoding)}) 來自: ${sanitizeLog(req.ip || req.socket.remoteAddress || '')}`);
+    logEvent('warn', 'SEC_REJECT', {
+      action: 'HTTP_REQUEST',
+      code: 'ERR_COMPRESSED_PAYLOAD_FORBIDDEN',
+      encoding: sanitizeLog(String(encoding), 32),
+      edge: extractEdgeRegion(req.headers)
+    });
     return res.status(415).json({
       error: 'Unsupported Media Type',
       code: 'ERR_COMPRESSED_PAYLOAD_FORBIDDEN',
@@ -93,6 +126,59 @@ const io = new Server(server, {
 
 const roomManager = new RoomManager();
 const rateLimiter = new RateLimiter();
+const socketTelemetry = new Map<string, SocketTelemetry>();
+const pendingPullReqAt = new Map<string, number>();
+
+function clearIdleSocketTimer(socketId: string): void {
+  const meta = socketTelemetry.get(socketId);
+  if (meta?.idleTimer) {
+    clearTimeout(meta.idleTimer);
+    meta.idleTimer = undefined;
+  }
+}
+
+function armIdleSocketTimer(socket: Socket): void {
+  clearIdleSocketTimer(socket.id);
+  const meta = socketTelemetry.get(socket.id);
+  if (!meta) return;
+  meta.idleTimer = setTimeout(() => {
+    meta.idleTimer = undefined;
+    if (!socket.connected) return;
+    if (roomManager.getRoomBySocketId(socket.id)) return;
+    const aliveSec = Math.max(0, Math.round((Date.now() - meta.connectedAt) / 1000));
+    logEvent('warn', 'CONN_IDLE_DROP', {
+      sid: socket.id,
+      edge: meta.edge,
+      ver: meta.ver,
+      reason: 'NO_ROOM_TIMEOUT',
+      aliveSec
+    });
+    socket.emit('ERROR', { code: 'ERR_IDLE_SOCKET', message: 'ERR_IDLE_SOCKET' });
+    setTimeout(() => {
+      if (socket.connected) socket.disconnect(true);
+    }, 50).unref();
+  }, IDLE_SOCKET_TIMEOUT_MS);
+  meta.idleTimer.unref?.();
+}
+
+function recordPullRequestStart(roomId: string, targetGuestSocketId: string): void {
+  if (pendingPullReqAt.size > 1000) {
+    const cutoff = Date.now() - 30_000;
+    for (const [k, ts] of pendingPullReqAt.entries()) {
+      if (ts < cutoff) pendingPullReqAt.delete(k);
+    }
+  }
+  pendingPullReqAt.set(`${roomId}:${targetGuestSocketId}`, Date.now());
+}
+
+function consumePullRequestRtt(roomId: string, targetGuestSocketId: string): number | undefined {
+  const key = `${roomId}:${targetGuestSocketId}`;
+  const start = pendingPullReqAt.get(key);
+  if (typeof start !== 'number') return undefined;
+  pendingPullReqAt.delete(key);
+  const rttMs = Date.now() - start;
+  return rttMs >= 0 && rttMs <= 30_000 ? rttMs : undefined;
+}
 
 roomManager.setHostTimeoutCallback((updatedRoom) => {
   io.to(updatedRoom.roomId).emit('HOST_CHANGED', {
@@ -108,6 +194,29 @@ roomManager.setHostTimeoutCallback((updatedRoom) => {
     });
   }
 });
+
+// 定期掃描逾時閒置房間（伺服器端 60 分鐘保底安全網，防止舊版客戶端長期佔用資源）
+const roomIdleSweepTimer = setInterval(() => {
+  const idleRooms = roomManager.collectIdleRooms(ROOM_IDLE_TIMEOUT_MS);
+  for (const candidate of idleRooms) {
+    const roomId = candidate.room.roomId;
+    const evictedSids = roomManager.destroyRoomForIdle(roomId, candidate.reason);
+    for (const sid of evictedSids) {
+      const targetSocket = io.sockets.sockets.get(sid);
+      if (targetSocket) {
+        targetSocket.leave(roomId);
+        targetSocket.emit('ERROR', {
+          code: 'ERR_ROOM_IDLE_TIMEOUT',
+          message: 'ERR_ROOM_IDLE_TIMEOUT'
+        });
+        setTimeout(() => {
+          if (targetSocket.connected) targetSocket.disconnect(true);
+        }, 50).unref();
+      }
+    }
+  }
+}, 60_000);
+roomIdleSweepTimer.unref?.();
 
 // ----------------------------------------------------
 // 安全事件註冊輔助函式 (P0: 防畸形崩潰 + P1: 頻率限制防洪)
@@ -130,8 +239,15 @@ function registerSafeHandler<T>(
         ? rateLimiter.checkSensitive(socket.id)
         : rateLimiter.checkGeneral(socket.id);
 
+      const meta = socketTelemetry.get(socket.id);
+
       if (check.isMalicious) {
-        console.warn(`[RateLimit DoS Blocked] 偵測到惡意洪水攻擊 (${eventName}) 來自: ${sanitizeLog(socket.id)}，強制斷線`);
+        logEvent('warn', 'RATE_DOS_BAN', {
+          action: eventName,
+          sid: socket.id,
+          edge: meta?.edge,
+          code: 'ERR_RATE_LIMITED'
+        });
         socket.emit('ERROR', { code: 'ERR_RATE_LIMITED', message: 'ERR_RATE_LIMITED' });
         socket.disconnect(true);
         return;
@@ -142,20 +258,34 @@ function registerSafeHandler<T>(
           // 高頻同步信號超限採取靜默丟棄 (Silent Drop)，杜絕廣播風暴
           return;
         }
-        console.warn(`[RateLimit Blocked] 事件頻率超限 (${eventName}) 來自: ${sanitizeLog(socket.id)}`);
+        logEvent('warn', 'RATE_LIMIT', {
+          action: eventName,
+          sid: socket.id,
+          edge: meta?.edge,
+          code: 'ERR_RATE_LIMITED'
+        });
         socket.emit('ERROR', { code: 'ERR_RATE_LIMITED', message: 'ERR_RATE_LIMITED' });
         return;
       }
 
       // 2. 畸形 Payload 校驗
       if (requirePayloadObject && (!payload || typeof payload !== 'object')) {
-        console.warn(`[SafeHandler Blocked] 收到非法畸形 Payload (${eventName}) 來自: ${sanitizeLog(socket.id)}`);
+        logEvent('warn', 'SEC_REJECT', {
+          action: eventName,
+          sid: socket.id,
+          edge: meta?.edge,
+          code: 'ERR_INVALID_CODE'
+        });
         socket.emit('ERROR', { code: 'ERR_INVALID_CODE', message: 'ERR_INVALID_CODE' });
         return;
       }
       await handler(payload);
     } catch (err: any) {
-      console.error(`[SafeHandler Catched] 執行事件 ${eventName} 拋出未預期例外:`, err);
+      logEvent('error', 'HANDLER_ERROR', {
+        action: eventName,
+        sid: socket.id,
+        err: err?.message || String(err)
+      });
       socket.emit('ERROR', { code: 'ERR_UNKNOWN', message: 'ERR_UNKNOWN' });
     }
   });
@@ -167,7 +297,24 @@ io.on('connection', (socket: Socket) => {
     socket.handshake.address
   );
   rateLimiter.registerSocketIp(socket.id, clientIp);
-  console.log(`[Socket.IO] 新用戶連線: ${sanitizeLog(socket.id)}`);
+
+  const edge = extractEdgeRegion(socket.handshake.headers);
+  const ver = extractClientVersion(socket.handshake as any);
+  const transport = socket.conn?.transport?.name || 'unknown';
+  socketTelemetry.set(socket.id, {
+    connectedAt: Date.now(),
+    edge,
+    ver,
+    initSyncTimestamps: []
+  });
+  armIdleSocketTimer(socket);
+
+  logEvent('info', 'CONN_OPEN', {
+    sid: socket.id,
+    ver,
+    edge,
+    transport
+  });
 
   const cleanupPreviousSocketRoom = (targetRoomId?: string) => {
     const prev = roomManager.leavePreviousRoomIfNeeded(socket.id, targetRoomId);
@@ -193,14 +340,7 @@ io.on('connection', (socket: Socket) => {
     const cleanUrl = candidateUrl && isServerUrlAllowed(candidateUrl, Boolean((payload?.data as any)?.allowUniversal)) ? candidateUrl : '';
     cleanupPreviousSocketRoom();
 
-    // 資安防護：驗證語系格式 (BCP 47 標籤格式，限制 10 字元內，避免惡意注入)
-    let sanitizedLang: string | undefined = undefined;
-    if (typeof language === 'string') {
-      const trimmed = language.trim();
-      if (/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,4})?$/.test(trimmed) && trimmed.length <= 10) {
-        sanitizedLang = trimmed;
-      }
-    }
+    const sanitizedLang = sanitizeBcp47Lang(language);
 
     if (roomManager.isAtRoomCapacity()) {
       socket.emit('ERROR', { code: 'ERR_ROOM_FULL', message: 'ERR_ROOM_FULL' });
@@ -217,7 +357,26 @@ io.on('connection', (socket: Socket) => {
       Boolean((payload?.data as any)?.allowGuestControl)
     );
 
+    clearIdleSocketTimer(socket.id);
+    const meta = socketTelemetry.get(socket.id);
+    if (meta) {
+      meta.userId = userId;
+      meta.lang = sanitizedLang;
+    }
+
     socket.join(room.roomId);
+
+    logEvent('info', 'ROOM_CREATE', {
+      room: room.roomId,
+      user: userId,
+      sid: socket.id,
+      mode: room.mode,
+      lang: sanitizedLang || 'unknown',
+      edge: meta?.edge || 'direct',
+      ver: meta?.ver || 'legacy',
+      url: formatVideoLogSummary(cleanUrl),
+      rooms: roomManager.getRoomCount()
+    });
 
     const response: CreateRoomRes = {
       event: 'CREATE_ROOM_SUCCESS',
@@ -243,16 +402,23 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
-    const isReconnecting = (data as any)?.isReconnecting;
-    if (isReconnecting) {
-      console.log(`[Socket.IO] 偵測到斷線回魂加入請求: ${sanitizeLog(data.userId)} (Room: ${sanitizeLog(roomId)})`);
-    }
+    const isReconnecting = Boolean((data as any)?.isReconnecting);
+    const sanitizedLang = sanitizeBcp47Lang(data.language);
 
     cleanupPreviousSocketRoom(roomId);
     const result = roomManager.joinRoom(roomId, socket.id, data.userId, data.resumeToken);
 
     if (!result.success || !result.room) {
       const errCode = result.code || 'ERR_ROOM_NOT_FOUND';
+      const meta = socketTelemetry.get(socket.id);
+      logEvent('info', 'ROOM_JOIN_DENIED', {
+        room: roomId.toUpperCase(),
+        user: data.userId,
+        sid: socket.id,
+        edge: meta?.edge || 'direct',
+        rejoin: isReconnecting,
+        code: errCode
+      });
       socket.emit('ERROR', {
         message: errCode,
         code: errCode
@@ -260,14 +426,51 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
+    clearIdleSocketTimer(socket.id);
+    const meta = socketTelemetry.get(socket.id);
+    if (meta) {
+      meta.userId = data.userId;
+      if (sanitizedLang) meta.lang = sanitizedLang;
+    }
+
     const room = result.room;
-    const isConnectionReplacement = Boolean(result.evictedSocketIds && result.evictedSocketIds.length > 0);
+    const evictedCount = result.evictedSocketIds?.length || 0;
+    const isConnectionReplacement = evictedCount > 0;
     if (result.evictedSocketIds && result.evictedSocketIds.length > 0) {
       for (const oldSocketId of result.evictedSocketIds) {
-        io.sockets.sockets.get(oldSocketId)?.leave(room.roomId);
+        const oldSocket = io.sockets.sockets.get(oldSocketId);
+        if (oldSocket) {
+          oldSocket.leave(room.roomId);
+          oldSocket.emit('ERROR', {
+            code: 'ERR_CONNECTION_REPLACED',
+            message: 'ERR_CONNECTION_REPLACED'
+          });
+          setTimeout(() => {
+            if (oldSocket.connected) oldSocket.disconnect(true);
+          }, 50).unref();
+        }
+        logEvent('info', 'CONN_REPLACED', {
+          room: room.roomId,
+          user: data.userId,
+          oldSid: oldSocketId,
+          newSid: socket.id
+        });
       }
     }
     socket.join(room.roomId);
+
+    logEvent('info', 'ROOM_JOIN', {
+      room: room.roomId,
+      user: data.userId,
+      role: result.isHost ? 'HOST' : 'GUEST',
+      sid: socket.id,
+      lang: sanitizedLang || meta?.lang || 'unknown',
+      edge: meta?.edge || 'direct',
+      ver: meta?.ver || 'legacy',
+      rejoin: isReconnecting,
+      replaced: evictedCount,
+      members: room.members.size
+    });
 
     socket.emit('JOIN_ROOM_SUCCESS', {
       event: 'JOIN_ROOM_SUCCESS',
@@ -295,13 +498,20 @@ io.on('connection', (socket: Socket) => {
     // 廣播最新人數給全房
     io.to(room.roomId).emit('MEMBER_COUNT_UPDATED', { count: room.members.size });
 
-    // 規格 4.1：僅當新進人員為 Guest 時，向 Host 發送 REQUEST_CURRENT_STATE 拉取最新狀態
+    // 規格 4.1 & BS-10：僅當新進人員為 Guest 時，向 Host 發送 REQUEST_CURRENT_STATE（回魂附帶 isReconnecting 以採容差對齊）
     if (socket.id !== room.hostSocketId) {
-      console.log(`[Socket.IO] 向 Host (${sanitizeLog(room.hostSocketId)}) 發送 REQUEST_CURRENT_STATE 拉取狀態給新人員 (${sanitizeLog(socket.id)})`);
+      recordPullRequestStart(room.roomId, socket.id);
+      logEvent('info', 'SYNC_PULL_REQ', {
+        room: room.roomId,
+        from: socket.id,
+        toHost: room.hostSocketId,
+        trigger: isReconnecting ? 'REJOIN' : 'JOIN_ROOM'
+      });
       io.to(room.hostSocketId).emit('REQUEST_CURRENT_STATE', {
         event: 'REQUEST_CURRENT_STATE',
         roomId: room.roomId,
-        targetGuestSocketId: socket.id
+        targetGuestSocketId: socket.id,
+        isReconnecting
       });
     }
   }, true, 'SENSITIVE');
@@ -317,17 +527,49 @@ io.on('connection', (socket: Socket) => {
     }
   });
 
-  // 觀眾頁面載入完成後主動拉取房主最新狀態 (解決跳轉導航期間錯過首次 REQUEST_CURRENT_STATE 之時序落差)
+  // 觀眾頁面載入完成後主動拉取房主最新狀態 (含 400ms 節流與 10s 突發告警)
   registerSafeHandler<{ roomId?: string }>(socket, 'REQUEST_INIT_SYNC', (payload) => {
     const actualRoom = roomManager.getRoomBySocketId(socket.id);
     if (!actualRoom) return;
     if (payload?.roomId && payload.roomId.toUpperCase() !== actualRoom.roomId) return;
     if (socket.id === actualRoom.hostSocketId) return;
 
+    const now = Date.now();
+    const meta = socketTelemetry.get(socket.id);
+    if (meta) {
+      if (meta.lastInitSyncAt && now - meta.lastInitSyncAt < INIT_SYNC_THROTTLE_MS) {
+        logEvent('debug', 'SYNC_PULL_THROTTLED', {
+          room: actualRoom.roomId,
+          from: socket.id,
+          deltaMs: now - meta.lastInitSyncAt
+        });
+        return;
+      }
+      meta.lastInitSyncAt = now;
+      meta.initSyncTimestamps = meta.initSyncTimestamps.filter((ts) => now - ts < INIT_SYNC_BURST_WINDOW_MS);
+      meta.initSyncTimestamps.push(now);
+      if (meta.initSyncTimestamps.length >= INIT_SYNC_BURST_THRESHOLD) {
+        logEvent('warn', 'SYNC_PULL_BURST', {
+          room: actualRoom.roomId,
+          from: socket.id,
+          count: meta.initSyncTimestamps.length,
+          windowSec: Math.round(INIT_SYNC_BURST_WINDOW_MS / 1000)
+        });
+      }
+    }
+
+    recordPullRequestStart(actualRoom.roomId, socket.id);
+    logEvent('info', 'SYNC_PULL_REQ', {
+      room: actualRoom.roomId,
+      from: socket.id,
+      toHost: actualRoom.hostSocketId,
+      trigger: 'INIT_SYNC'
+    });
     io.to(actualRoom.hostSocketId).emit('REQUEST_CURRENT_STATE', {
       event: 'REQUEST_CURRENT_STATE',
       roomId: actualRoom.roomId,
-      targetGuestSocketId: socket.id
+      targetGuestSocketId: socket.id,
+      isReconnecting: false
     });
   }, true, 'GENERAL');
 
@@ -341,14 +583,25 @@ io.on('connection', (socket: Socket) => {
     }
 
     if (payload.roomId && payload.roomId.toUpperCase() !== actualRoom.roomId) {
-      console.warn(`[Security Alert] 偵測到跨房注入攻擊！Socket: ${sanitizeLog(socket.id)}, 試圖操控: ${sanitizeLog(payload.roomId)}`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'SYNC_STATE',
+        sid: socket.id,
+        room: actualRoom.roomId,
+        targetRoom: payload.roomId,
+        code: 'ERR_PERMISSION_DENIED'
+      });
       socket.emit('ERROR', { code: 'ERR_PERMISSION_DENIED', message: 'ERR_PERMISSION_DENIED' });
       return;
     }
 
     // 後端二重安全檢查：未授權之 Guest 廣播直接 Drop
     if (!roomManager.canExecuteAction(socket.id)) {
-      console.warn(`[Security Check Drop] Socket ${sanitizeLog(socket.id)} 嘗試觸發 SYNC_STATE 但無權限！`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'SYNC_STATE',
+        sid: socket.id,
+        room: actualRoom.roomId,
+        code: 'ERR_PERMISSION_DENIED'
+      });
       socket.emit('ERROR', { code: 'ERR_PERMISSION_DENIED', message: 'ERR_PERMISSION_DENIED' });
       return;
     }
@@ -357,8 +610,34 @@ io.on('connection', (socket: Socket) => {
     const isHost = actualRoom.hostSocketId === socket.id;
     const validatedData = validateSyncData(payload.data, isHost);
     if (!validatedData) {
-      console.warn(`[Security Check Drop] 收到非法 SYNC_STATE Payload 或 Guest 偽造 HEARTBEAT (Socket: ${sanitizeLog(socket.id)})`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'SYNC_STATE',
+        sid: socket.id,
+        room: actualRoom.roomId,
+        code: 'ERR_INVALID_SYNC_PAYLOAD'
+      });
       return;
+    }
+
+    // 規格 BS-10：房主於非影片頁建房後開播時，自動將合法影片網址回寫至伺服器房間 currentUrl
+    if (
+      isHost &&
+      validatedData.videoUrl &&
+      !isNonVideoBrowsePage(validatedData.videoUrl) &&
+      (!actualRoom.currentUrl || isNonVideoBrowsePage(actualRoom.currentUrl)) &&
+      isServerUrlAllowed(validatedData.videoUrl, false)
+    ) {
+      actualRoom.currentUrl = validatedData.videoUrl;
+      logEvent('info', 'ROOM_URL_SYNC', {
+        room: actualRoom.roomId,
+        host: socket.id,
+        url: formatVideoLogSummary(validatedData.videoUrl)
+      });
+    }
+
+    // 規格 BS-11：僅主動操作與播放中心跳 (paused === false) 刷新伺服器房間活躍時間；paused=true 心跳不重置閒置計時
+    if (validatedData.action !== 'HEARTBEAT' || validatedData.paused === false) {
+      roomManager.recordRoomActivity(actualRoom);
     }
 
     const targetId = (payload as any).targetGuestSocketId;
@@ -383,11 +662,25 @@ io.on('connection', (socket: Socket) => {
     if (isUnicastInit) {
       const targetRoom = roomManager.getRoomBySocketId(targetId);
       if (!targetRoom || targetRoom.roomId !== actualRoom.roomId) {
-        console.warn(`[Security Alert] 目標 Socket ${sanitizeLog(targetId)} 不在同一房間內，拒絕單向發送`);
+        logEvent('warn', 'SEC_REJECT', {
+          action: 'SYNC_STATE_UNICAST',
+          sid: socket.id,
+          room: actualRoom.roomId,
+          targetSid: targetId,
+          code: 'CROSS_ROOM_UNICAST'
+        });
         return;
       }
       cleanOutboundPayload.targetGuestSocketId = targetId;
-      console.log(`[Socket.IO] 將拉取的初始化狀態獨立回傳給新觀眾: ${sanitizeLog(targetId)}`);
+      const rttMs = consumePullRequestRtt(actualRoom.roomId, targetId);
+      logEvent('info', 'SYNC_PULL_RES', {
+        room: actualRoom.roomId,
+        host: socket.id,
+        to: targetId,
+        action: validatedData.action,
+        paused: Boolean(validatedData.paused),
+        rttMs
+      });
       io.to(targetId).emit('SYNC_STATE', cleanOutboundPayload);
     } else {
       // 廣播給房間內其他所有成員
@@ -411,13 +704,24 @@ io.on('connection', (socket: Socket) => {
     if (!actualRoom) return;
 
     if (payload.roomId && payload.roomId.toUpperCase() !== actualRoom.roomId) {
-      console.warn(`[Security Alert] 阻絕跨房 REDIRECT_ROOM 操作`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'REDIRECT_ROOM',
+        sid: socket.id,
+        room: actualRoom.roomId,
+        targetRoom: payload.roomId,
+        code: 'ERR_PERMISSION_DENIED'
+      });
       return;
     }
 
     // 僅 Host 可發起網頁跳轉
     if (actualRoom.hostSocketId !== socket.id) {
-      console.warn(`[Security Check Drop] 非 Host (${sanitizeLog(socket.id)}) 嘗試觸發 REDIRECT_ROOM`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'REDIRECT_ROOM',
+        sid: socket.id,
+        room: actualRoom.roomId,
+        code: 'ERR_HOST_ONLY'
+      });
       socket.emit('ERROR', { code: 'ERR_HOST_ONLY', message: 'ERR_HOST_ONLY' });
       return;
     }
@@ -430,13 +734,25 @@ io.on('connection', (socket: Socket) => {
     payload.data.targetUrl = targetUrl;
     const isSafe = isServerUrlAllowed(targetUrl, Boolean((payload?.data as any)?.allowUniversal));
     if (!isSafe) {
-      console.warn(`[Security Alert] 攔截非白名單/惡意跳轉網址: ${sanitizeLog(targetUrl)} (Socket: ${sanitizeLog(socket.id)})`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'REDIRECT_ROOM',
+        sid: socket.id,
+        room: actualRoom.roomId,
+        url: formatVideoLogSummary(targetUrl),
+        code: 'ERR_UNAUTHORIZED_URL'
+      });
       socket.emit('ERROR', { code: 'ERR_UNAUTHORIZED_URL', message: 'ERR_UNAUTHORIZED_URL' });
       return;
     }
 
     actualRoom.currentUrl = targetUrl;
-    console.log(`[Socket.IO] 廣播網頁跳轉事件: ${sanitizeLog(targetUrl)} (Room: ${sanitizeLog(actualRoom.roomId)})`);
+    roomManager.recordRoomActivity(actualRoom);
+    logEvent('info', 'ROOM_REDIRECT', {
+      room: actualRoom.roomId,
+      host: socket.id,
+      url: formatVideoLogSummary(targetUrl),
+      members: actualRoom.members.size
+    });
     socket.to(actualRoom.roomId).emit('REDIRECT_ROOM', payload);
   });
 
@@ -452,7 +768,7 @@ io.on('connection', (socket: Socket) => {
     const result = roomManager.togglePermission(socket.id, allowGuestControl);
 
     if (!result.success || !result.room) {
-      socket.emit('ERROR', { code: 'ERR_UNKNOWN', message: result.error });
+      socket.emit('ERROR', { code: 'ERR_UNKNOWN', message: result.error || 'ERR_UNKNOWN' });
       return;
     }
 
@@ -463,11 +779,24 @@ io.on('connection', (socket: Socket) => {
     });
   });
 
-  // 6. 主動退出房間 (用戶手動點擊退房)
+  // 6. 主動退出房間 (用戶手動點擊退房或客戶端閒置 30 分鐘優雅退房)
   registerSafeHandler<void>(socket, 'LEAVE_ROOM', () => {
-    console.log(`[Socket.IO] 用戶主動退出房間: ${sanitizeLog(socket.id)}`);
+    const memberInfo = roomManager.getMemberInfo(socket.id);
+    const meta = socketTelemetry.get(socket.id);
+    const aliveSec = meta ? Math.max(0, Math.round((Date.now() - meta.connectedAt) / 1000)) : 0;
+
     const result = roomManager.handleDisconnect(socket.id, undefined, true);
     if (result.roomId) {
+      logEvent('info', 'ROOM_LEAVE', {
+        room: result.roomId,
+        user: memberInfo?.userId || meta?.userId,
+        role: result.isHost ? 'HOST' : 'GUEST',
+        sid: socket.id,
+        edge: meta?.edge || 'direct',
+        kind: 'EXPLICIT',
+        members: result.remainingMembers ?? 0,
+        aliveSec
+      });
       socket.leave(result.roomId);
       if (!result.roomClosed) {
         const room = roomManager.getRoom(result.roomId);
@@ -480,14 +809,34 @@ io.on('connection', (socket: Socket) => {
         }
       }
     }
+    // 退房後若客戶端未於 60 秒內斷線或重新入房，自動踢除閒置連線
+    armIdleSocketTimer(socket);
   }, false);
 
   // 9. 離線處理 (非主動，支援 60 秒寬限期)
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason: string) => {
     try {
+      clearIdleSocketTimer(socket.id);
+      const memberInfo = roomManager.getMemberInfo(socket.id);
+      const meta = socketTelemetry.get(socket.id);
+      const aliveSec = meta ? Math.max(0, Math.round((Date.now() - meta.connectedAt) / 1000)) : 0;
+
       rateLimiter.removeSocket(socket.id);
-      console.log(`[Socket.IO] 用戶斷開連線: ${sanitizeLog(socket.id)}`);
       const result = roomManager.handleDisconnect(socket.id, undefined, false);
+
+      logEvent('info', 'CONN_CLOSE', {
+        sid: socket.id,
+        room: result.roomId || memberInfo?.roomId,
+        user: memberInfo?.userId || meta?.userId,
+        role: result.roomId ? (result.isHost ? 'HOST' : 'GUEST') : undefined,
+        edge: meta?.edge || 'direct',
+        ver: meta?.ver || 'legacy',
+        reason: String(reason || 'unknown').replace(/\s+/g, '_'),
+        members: result.roomId ? (result.remainingMembers ?? 0) : undefined,
+        aliveSec
+      });
+
+      socketTelemetry.delete(socket.id);
 
       if (result.roomId && !result.roomClosed) {
         const room = roomManager.getRoom(result.roomId);
@@ -499,55 +848,69 @@ io.on('connection', (socket: Socket) => {
           io.to(result.roomId).emit('MEMBER_COUNT_UPDATED', { count: room.members.size });
         }
       }
-    } catch (err) {
-      console.error('[Socket.IO] 處理 disconnect 異常:', err);
+    } catch (err: any) {
+      logEvent('error', 'HANDLER_ERROR', {
+        action: 'disconnect',
+        sid: socket.id,
+        err: err?.message || String(err)
+      });
     }
   });
 });
 
 server.on('error', (err: any) => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`❌ [Port 衝突] 通訊埠 ${PORT} 已被其他執行中程序佔用！`);
+    logEvent('error', 'SERVER_ERROR', { code: 'EADDRINUSE', port: String(PORT) });
   } else {
-    console.error(`❌ [伺服器錯誤]`, err);
+    logEvent('error', 'SERVER_ERROR', { err: err?.message || String(err) });
   }
 });
 
 server.listen(PORT, () => {
-  console.log(`================================================`);
-  console.log(`🚀 Syncine WebSocket Server 啟動於 http://localhost:${PORT}`);
   const audit = checkNodeSecurityVersion();
+  logEvent('info', 'SERVER_START', {
+    version: SERVER_VERSION,
+    port: String(PORT),
+    region: process.env.FLY_REGION || 'local',
+    node: audit.currentVersion,
+    idleSocketMs: IDLE_SOCKET_TIMEOUT_MS,
+    roomIdleMs: ROOM_IDLE_TIMEOUT_MS
+  });
   if (audit.isVulnerable) {
-    console.warn(`[Security Warning] ⚠️ 當前 Node.js 執行版本 (v${audit.currentVersion}) 存在 Brotli 記憶體損壞高風險漏洞 (CVE-2026-111497)！${audit.recommendation}`);
+    logEvent('warn', 'SECURITY_AUDIT', {
+      status: 'VULNERABLE',
+      node: audit.currentVersion,
+      cve: 'CVE-2026-111497'
+    });
   } else {
-    console.log(`[Security Audit] ✅ Node.js 執行版本安全檢查通過 (v${audit.currentVersion})`);
+    logEvent('info', 'SECURITY_AUDIT', {
+      status: 'PASS',
+      node: audit.currentVersion
+    });
   }
-  console.log(`================================================`);
 });
 
 // ----------------------------------------------------
 // 優雅停機 (Graceful Shutdown) 信號監聽 (適配 Docker / Fly.io 容器生命週期)
 // ----------------------------------------------------
 function handleGracefulShutdown(signal: string) {
-  console.log(`\n🛑 收到 ${signal} 訊號，開始執行優雅停機流程 (Graceful Shutdown)...`);
+  logEvent('warn', 'SERVER_SHUTDOWN', { signal, rooms: roomManager.getRoomCount() });
+  clearInterval(roomIdleSweepTimer);
 
   // 1. 廣播停機通知給全體在線 Socket 客戶端
   io.emit('SERVER_SHUTDOWN', { code: 'ERR_NETWORK_DISCONNECTED', message: 'ERR_NETWORK_DISCONNECTED' });
 
   // 2. 停止接受新的 HTTP / WebSocket 連線
   server.close(() => {
-    console.log('✅ HTTP 伺服器已停止接收新連線');
-
-    // 3. 安全關閉所有 Socket.IO 連線
     io.close(() => {
-      console.log('✅ 所有 WebSocket 長連線已完全關閉');
+      logEvent('info', 'SERVER_SHUTDOWN_COMPLETE', { signal });
       process.exit(0);
     });
   });
 
   // 4. 設定 8 秒超時強制退出，避免程序阻塞無響應
   setTimeout(() => {
-    console.error('⚠️ 優雅停機超時 (8s)，強制終止程序');
+    logEvent('error', 'SERVER_SHUTDOWN_TIMEOUT', { signal, timeoutSec: 8 });
     process.exit(1);
   }, 8000).unref();
 }
@@ -559,9 +922,8 @@ process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
 // 全域例外防護 (P0: 防止任何未預期例外擊垮 Node.js 程序)
 // ----------------------------------------------------
 process.on('uncaughtException', (err) => {
-  console.error('💥 [CRITICAL] 捕獲未處理異常 (避免程序崩潰):', err);
+  logEvent('error', 'UNCAUGHT_EXCEPTION', { err: err?.message || String(err) });
 });
-process.on('unhandledRejection', (reason) => {
-  console.error('💥 [CRITICAL] 捕獲未處理 Promise Rejection:', reason);
+process.on('unhandledRejection', (reason: any) => {
+  logEvent('error', 'UNHANDLED_REJECTION', { err: reason?.message || String(reason) });
 });
-

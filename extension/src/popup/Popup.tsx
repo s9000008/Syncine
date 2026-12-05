@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MessageSquarePlus, Tv } from 'lucide-react';
+import { MessageSquarePlus } from 'lucide-react';
 import {
   RoomStateInfo,
   ConnectionMode,
@@ -62,6 +62,9 @@ export default function Popup() {
     truncated: false
   });
   const [activeTabUrl, setActiveTabUrl] = useState<string>('');
+  const [activeTabFaviconUrl, setActiveTabFaviconUrl] = useState<string>('');
+  const [syncedTabFaviconUrl, setSyncedTabFaviconUrl] = useState<string>('');
+  const [headerIconFailed, setHeaderIconFailed] = useState<boolean>(false);
   const [serverHealth, setServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
   const [candidatesUnlocked, setCandidatesUnlocked] = useState<boolean>(false);
   const [defaultAllowGuestControl, setDefaultAllowGuestControl] = useState<boolean>(false);
@@ -177,6 +180,9 @@ export default function Popup() {
   useEffect(() => {
     chrome.tabs?.query?.({ active: true, currentWindow: true }, (tabs) => {
       const curTab = tabs[0];
+      if (curTab?.favIconUrl) {
+        setActiveTabFaviconUrl(curTab.favIconUrl);
+      }
       if (curTab?.url) {
         setActiveTabUrl(curTab.url);
         if (curTab.id && (curTab.url.startsWith('http://') || curTab.url.startsWith('https://'))) {
@@ -247,6 +253,99 @@ export default function Popup() {
 
   const currentPlatform = getPlatformByUrl(activeTabUrl);
   const isTargetSite = isPlatformActive(activeTabUrl, candidatesUnlocked);
+  const syncedUrl = roomState?.currentUrl || '';
+  const isSyncedTargetSite = Boolean(syncedUrl && isPlatformActive(syncedUrl, candidatesUnlocked));
+
+  const sanitizeFaviconUrl = (rawUrl?: string): string => {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (trimmed.startsWith('data:image/')) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.href;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  };
+
+  useEffect(() => {
+    if (!isSyncedTargetSite || !syncedUrl) {
+      setSyncedTabFaviconUrl('');
+      return;
+    }
+
+    let cancelled = false;
+    let syncedVideoId: string | null = null;
+    let syncedHostname = '';
+    let syncedOrigin = '';
+    try {
+      syncedVideoId = getVideoIdentifier(syncedUrl);
+      const parsed = new URL(syncedUrl);
+      syncedHostname = parsed.hostname;
+      syncedOrigin = parsed.origin;
+    } catch {
+      setSyncedTabFaviconUrl('');
+      return;
+    }
+
+    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+      chrome.tabs.query({}, (tabs) => {
+        if (cancelled || chrome.runtime?.lastError || !Array.isArray(tabs)) return;
+
+        const exactMatch = tabs.find((tab) => {
+          if (!tab?.url || !tab?.favIconUrl || !syncedVideoId) return false;
+          try {
+            return getVideoIdentifier(tab.url) === syncedVideoId;
+          } catch {
+            return false;
+          }
+        });
+        const hostMatch =
+          exactMatch ||
+          tabs.find((tab) => {
+            if (!tab?.url || !tab?.favIconUrl) return false;
+            try {
+              return new URL(tab.url).hostname === syncedHostname;
+            } catch {
+              return false;
+            }
+          });
+
+        const safeTabIcon = sanitizeFaviconUrl(hostMatch?.favIconUrl);
+        if (safeTabIcon) {
+          setSyncedTabFaviconUrl(safeTabIcon);
+        } else if (syncedOrigin.startsWith('https://')) {
+          setSyncedTabFaviconUrl(`${syncedOrigin}/favicon.ico`);
+        } else {
+          setSyncedTabFaviconUrl('');
+        }
+      });
+    } else if (syncedOrigin.startsWith('https://')) {
+      setSyncedTabFaviconUrl(`${syncedOrigin}/favicon.ico`);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isSyncedTargetSite, syncedUrl]);
+
+  const defaultBrandIconUrl =
+    typeof chrome !== 'undefined' && chrome?.runtime?.getURL
+      ? chrome.runtime.getURL('icons/icon128.png')
+      : '/icons/icon128.png';
+
+  const safeActiveFavicon = isTargetSite ? sanitizeFaviconUrl(activeTabFaviconUrl) : '';
+  const safeSyncedFavicon = isSyncedTargetSite ? sanitizeFaviconUrl(syncedTabFaviconUrl) : '';
+  const candidateSiteIconUrl = safeActiveFavicon || safeSyncedFavicon;
+  const isShowingSiteIcon = Boolean(candidateSiteIconUrl && !headerIconFailed);
+  const syncedPlatformName = syncedUrl ? getPlatformByUrl(syncedUrl)?.name : '';
+
+  useEffect(() => {
+    setHeaderIconFailed(false);
+  }, [candidateSiteIconUrl]);
   const activeStatusKey = isTargetSite && currentPlatform ? PLATFORM_TAB_STATUS_KEY_MAP[currentPlatform.id] : undefined;
   let displaySiteName = currentPlatform ? currentPlatform.name : '';
   if (!displaySiteName && activeTabUrl) {
@@ -262,6 +361,10 @@ export default function Popup() {
       }
     }
   }
+
+  const headerIconTitle = isShowingSiteIcon
+    ? (safeActiveFavicon ? displaySiteName : syncedPlatformName) || t.app.name
+    : t.app.name;
 
   const tabStatusLabel = isTargetSite
     ? activeStatusKey
@@ -381,7 +484,7 @@ export default function Popup() {
     safeSendMessage(
       {
         type: 'BG_JOIN_ROOM',
-        payload: { shareCode: input, mode: parsed.mode }
+        payload: { shareCode: input, mode: parsed.mode, language }
       },
       (res) => {
         setLoading(false);
@@ -719,9 +822,35 @@ export default function Popup() {
       <div>
         <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3 gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-2 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-xl text-white shadow-lg shadow-emerald-500/25 flex-shrink-0">
-              <Tv className="w-5 h-5" />
-            </div>
+            {isShowingSiteIcon ? (
+              <div
+                data-testid="header-brand-icon"
+                data-icon-mode="site"
+                className="w-9 h-9 rounded-xl bg-slate-800/90 border border-emerald-500/40 shadow-lg shadow-emerald-500/15 flex items-center justify-center flex-shrink-0 overflow-hidden"
+                title={headerIconTitle}
+              >
+                <img
+                  src={candidateSiteIconUrl}
+                  alt={headerIconTitle}
+                  className="w-5 h-5 object-contain rounded-sm"
+                  referrerPolicy="no-referrer"
+                  onError={() => setHeaderIconFailed(true)}
+                />
+              </div>
+            ) : (
+              <div
+                data-testid="header-brand-icon"
+                data-icon-mode="brand"
+                className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 overflow-hidden drop-shadow-[0_2px_8px_rgba(16,185,129,0.28)]"
+                title={t.app.name}
+              >
+                <img
+                  src={defaultBrandIconUrl}
+                  alt={t.app.name}
+                  className="w-9 h-9 object-contain scale-[1.24]"
+                />
+              </div>
+            )}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <h1 className="font-bold text-base tracking-wide bg-gradient-to-r from-emerald-400 via-teal-300 to-sky-300 bg-clip-text text-transparent truncate">

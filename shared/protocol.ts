@@ -101,6 +101,8 @@ export interface RoomStateInfo {
   resumeToken?: string;
   playbackConflict?: PlaybackConflictState;
   lastActiveAt?: number;
+  lastPlaybackActivityAt?: number;
+  idleSince?: number;
 }
 
 // ====================================================
@@ -125,6 +127,9 @@ export interface RoomState {
   isSelfHosted: boolean;
   mode: ConnectionMode;
   stateSeq: number;
+  createdAt: number;
+  lastActivityAt: number;
+  soloSince?: number;
   lastActiveActionAt?: number;
   lastActiveActionSocketId?: string;
   members: Map<string, RoomMember>;
@@ -162,6 +167,7 @@ export interface JoinRoomReq {
     userId: string;
     isReconnecting?: boolean;
     resumeToken?: string;
+    language?: string;
   };
 }
 

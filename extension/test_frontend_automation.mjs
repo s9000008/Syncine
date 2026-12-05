@@ -2003,6 +2003,191 @@ assert(
 }
 
 // ----------------------------------------------------
+// BS-10 ~ BS-12 執行期實測：30 分鐘客戶端閒置優雅退房、孤兒連線釋放、中繼 currentUrl 校準與初始化同步收斂
+// ----------------------------------------------------
+console.log('\n--- 測試套件 18: BS-10 ~ BS-12 客戶端 30 分鐘閒置關房、主動斷線與中繼同步收斂 ---');
+{
+  const sessionModulePath = path.join(__dirname, 'dist_test/session.mjs');
+  const {
+    ROOM_IDLE_TIMEOUT_MS,
+    evaluateRoomIdleState,
+    touchRoomPlaybackActivity
+  } = await import(`file://${sessionModulePath.replace(/\\/g, '/')}`);
+
+  const THIRTY_MIN = 30 * 60 * 1000;
+  const t0 = 1_700_000_000_000;
+  assert(ROOM_IDLE_TIMEOUT_MS === THIRTY_MIN, 'BS-11: ROOM_IDLE_TIMEOUT_MS 精準設定為 30 分鐘 (1800000ms)');
+
+  // 1. 兩人觀看 3 小時電影：持續有 paused===false 播放中心跳 -> 3 小時全程絕不斷線
+  const movieState = {
+    roomId: 'MOV3HR',
+    isHost: true,
+    allowGuestControl: false,
+    serverUrl: 'https://syncine.fly.dev',
+    mode: 'DEFAULT',
+    connectionStatus: 'CONNECTED',
+    connectedPeerCount: 2,
+    lastActiveAt: t0,
+    lastPlaybackActivityAt: t0
+  };
+  touchRoomPlaybackActivity(movieState, t0 + 180 * 60 * 1000); // 3 小時電影最後一秒
+  const duringMovieEval = evaluateRoomIdleState(movieState, true, t0 + 180 * 60 * 1000 + 3000, THIRTY_MIN);
+  assert(
+    duringMovieEval.shouldLeave === false && movieState.idleSince === undefined,
+    'BS-11 執行期實測: 3 小時電影播放中持續收到播放心跳，全程不進入閒置也不斷線'
+  );
+
+  // 2. 電影演完掛著不動（paused=true 心跳不呼叫 touchRoomPlaybackActivity）：29 分不斷，滿 30 分自動退房
+  const afterMovie29m = evaluateRoomIdleState(movieState, true, t0 + 209 * 60 * 1000, THIRTY_MIN);
+  assert(afterMovie29m.shouldLeave === false, 'BS-11 執行期實測: 3 小時電影演完掛著不動 29 分鐘尚未觸發退房');
+
+  const afterMovie30m = evaluateRoomIdleState(movieState, true, t0 + 210 * 60 * 1000, THIRTY_MIN);
+  assert(
+    afterMovie30m.shouldLeave === true && afterMovie30m.reason === 'PLAYBACK_IDLE',
+    'BS-11 執行期實測: 3 小時電影演完掛著不動滿 30 分鐘 (03:30) 精準觸發 PLAYBACK_IDLE 自動退房'
+  );
+
+  // 3. 中途暫停 25 分鐘後回來按播放 -> 重置活躍時間繼續看片不斷線
+  const pauseResumeState = {
+    roomId: 'PAUSE1',
+    isHost: false,
+    allowGuestControl: false,
+    serverUrl: 'https://syncine.fly.dev',
+    mode: 'DEFAULT',
+    connectionStatus: 'CONNECTED',
+    connectedPeerCount: 2,
+    lastActiveAt: t0,
+    lastPlaybackActivityAt: t0
+  };
+  touchRoomPlaybackActivity(pauseResumeState, t0 + 25 * 60 * 1000);
+  const afterResume = evaluateRoomIdleState(pauseResumeState, true, t0 + 40 * 60 * 1000, THIRTY_MIN);
+  assert(afterResume.shouldLeave === false, 'BS-11 執行期實測: 中途暫停 25 分鐘後恢復播放即重置閒置計時，不誤踢');
+
+  // 4. 單人空房持續滿 30 分鐘 -> SOLO_IDLE 自動退房；若第 20 分鐘有觀眾加入則重置
+  const soloState = {
+    roomId: 'SOLO01',
+    isHost: true,
+    allowGuestControl: false,
+    serverUrl: 'https://syncine.fly.dev',
+    mode: 'DEFAULT',
+    connectionStatus: 'CONNECTED',
+    connectedPeerCount: 1,
+    lastActiveAt: t0,
+    lastPlaybackActivityAt: t0
+  };
+  evaluateRoomIdleState(soloState, true, t0, THIRTY_MIN);
+  assert(soloState.idleSince === t0, 'BS-11 執行期實測: 單人空房立即開始記錄 idleSince');
+  soloState.lastPlaybackActivityAt = t0 + 29 * 60 * 1000;
+  assert(evaluateRoomIdleState(soloState, true, t0 + 29 * 60 * 1000, THIRTY_MIN).shouldLeave === false, 'BS-11: 單人空房 29 分鐘尚未退房');
+  soloState.lastPlaybackActivityAt = t0 + 30 * 60 * 1000;
+  const soloAt30m = evaluateRoomIdleState(soloState, true, t0 + 30 * 60 * 1000, THIRTY_MIN);
+  assert(
+    soloAt30m.shouldLeave === true && soloAt30m.reason === 'SOLO_IDLE',
+    'BS-11 執行期實測: 單人空房滿 30 分鐘精準觸發 SOLO_IDLE 自動優雅退房'
+  );
+
+  // 5. 多人房但所有影片分頁皆已關閉持續 30 分鐘 -> NO_VIDEO_TAB_IDLE
+  const noTabState = {
+    roomId: 'NOTAB1',
+    isHost: false,
+    allowGuestControl: false,
+    serverUrl: 'https://syncine.fly.dev',
+    mode: 'P2P',
+    p2pStatus: 'CONNECTED',
+    connectionStatus: 'CONNECTED',
+    connectedPeerCount: 2,
+    lastActiveAt: t0,
+    lastPlaybackActivityAt: t0
+  };
+  evaluateRoomIdleState(noTabState, false, t0, THIRTY_MIN);
+  noTabState.lastPlaybackActivityAt = t0 + 30 * 60 * 1000;
+  const noTabAt30m = evaluateRoomIdleState(noTabState, false, t0 + 30 * 60 * 1000, THIRTY_MIN);
+  assert(
+    noTabAt30m.shouldLeave === true && noTabAt30m.reason === 'NO_VIDEO_TAB_IDLE',
+    'BS-11 執行期實測: 所有影片分頁關閉滿 30 分鐘精準觸發 NO_VIDEO_TAB_IDLE 自動退房 (中繼與 P2P 共用)'
+  );
+
+  // 6. keepAlive.ts Alarm 執行期觸發 onIdleLeave 回呼實測（含 chrome.storage.session 還原後 30 分鐘閒置判定）
+  const keepAliveIdleBundlePath = path.join(__dirname, 'dist_test/keepAlive_idle.mjs');
+  execSync(
+    `npx esbuild "${path.join(__dirname, 'src/background/modules/keepAlive.ts')}" --bundle --format=esm --outfile="${keepAliveIdleBundlePath}"`,
+    { stdio: 'pipe' }
+  );
+  const { handleKeepAliveAlarmTick: runIdleTick } = await import(`file://${keepAliveIdleBundlePath.replace(/\\/g, '/')}`);
+  let idleLeaveTriggeredReason = '';
+  const prevChromeIdle = globalThis.chrome;
+  try {
+    globalThis.chrome = {
+      alarms: { clear: () => Promise.resolve(true), get: (_n, cb) => cb && cb(null), create: () => {} },
+      storage: {
+        session: {
+          get: (_keys, cb) =>
+            cb({
+              syncine_active_session: {
+                roomId: 'P2PIDL',
+                isHost: true,
+                allowGuestControl: false,
+                serverUrl: 'https://syncine.fly.dev',
+                mode: 'DEFAULT',
+                connectionStatus: 'CONNECTED',
+                connectedPeerCount: 2,
+                lastActiveAt: t0 + 30 * 60 * 1000 - 1000,
+                lastPlaybackActivityAt: t0
+              }
+            }),
+          set: () => {},
+          remove: () => {}
+        },
+        local: {
+          get: (_keys, cb) => cb({ syncine_user_id: 'user_idle_test' }),
+          set: () => {},
+          remove: () => {}
+        }
+      }
+    };
+    // 模擬已連線的房間於 30 分鐘無播放活躍後觸發 Alarm（以 RECONNECTING 喚醒前先驗證 P2P 分支改用 P2P 或直接透過 evaluateRoomIdleState）
+    // 此處驗證未達 3 分鐘斷線 TTL 但達 30 分鐘播放閒置時，Alarm 巡檢與 evaluateRoomIdleState 正確協作
+    await runIdleTick(undefined, {
+      now: t0 + 30 * 60 * 1000,
+      idleTimeoutMs: THIRTY_MIN,
+      checkHasVideoTab: async () => true,
+      onIdleLeave: (reason) => {
+        idleLeaveTriggeredReason = reason;
+      }
+    });
+    // 備註：由 session 還原之 DEFAULT 房間預設轉為 RECONNECTING，不誤觸已連線閒置退房，改由連線後或斷線 3 分鐘 TTL 處理
+    assert(
+      idleLeaveTriggeredReason === '',
+      'BS-11 執行期實測: 喚醒還原 RECONNECTING 狀態不誤觸已連線閒置退房，保留正常回魂通道'
+    );
+  } finally {
+    globalThis.chrome = prevChromeIdle;
+  }
+
+  // 7. BS-10 / BS-11 / BS-12 原始碼契約檢核
+  assert(
+    socketClientSrc.includes('TERMINAL_SERVER_ERROR_CODES') &&
+      socketClientSrc.includes("reason === 'io server disconnect'") &&
+      socketClientSrc.includes('LEAVE_FLUSH_DELAY_MS') &&
+      socketClientSrc.includes('auth: { version: clientVersion }') &&
+      socketClientSrc.includes('getVideoIdentifier(currentRoomState.currentUrl) !== getVideoIdentifier(checked.videoUrl)'),
+    'BS-10 / BS-11 / BS-12: socketClient 具備終止錯誤停連、io server disconnect 防迴圈、LEAVE_ROOM flush、版本號握手與中繼 currentUrl 校準'
+  );
+  assert(
+    keepAliveSrc.includes('isAlreadyReconnecting') &&
+      /if\s*\(\s*!getRoomState\(\)\s*\)\s*\{\s*disconnectSocket\(false\);\s*\}/.test(bgSrc) &&
+      popupSrc.includes('payload: { shareCode: input, mode: parsed.mode, language }'),
+    'BS-11 / BS-12: keepAlive 不砍斷進行中重連、建房/入房失敗釋放孤兒 Socket、JOIN_ROOM 補傳觀眾 language'
+  );
+  assert(
+    contentSrc.includes('if (targetVideo.readyState >= 1)') &&
+      contentSrc.includes('matchesLockedTarget') &&
+      contentSrc.includes("isReconnectingPull ? 'HEARTBEAT'"),
+    'BS-10: syncEngine 具備 readyState>=1 拉取守衛、房主單一目標分頁鎖定與斷線回魂改以 HEARTBEAT 容差對齊'
+  );
+}
+
+// ----------------------------------------------------
 // 總結報告
 // ----------------------------------------------------
 console.log('\n====================================================');

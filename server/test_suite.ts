@@ -8,6 +8,13 @@ import { RateLimiter } from './src/rateLimiter';
 import { validateSyncData } from './src/types';
 import { getActivePlatforms, getBetaPlatforms, getVerifiedPlatforms, isServerUrlAllowed } from './src/platforms';
 import { sanitizeLog } from './src/utils';
+import {
+  extractClientVersion,
+  extractEdgeRegion,
+  formatLogLine,
+  formatVideoLogSummary,
+  sanitizeBcp47Lang
+} from './src/logger';
 import { io as ClientSocket, Socket as ClientSocketType } from '../extension/node_modules/socket.io-client';
 
 async function runAllTests() {
@@ -540,6 +547,118 @@ async function runAllTests() {
         assert(srcA === srcB, `shared/${file} 與 server/src/shared/${file} 內容 100% 同步一致`);
       }
     }
+  }
+
+  // ----------------------------------------------------
+  // 5. BS-10 ~ BS-12: 結構化 logfmt 日誌、區域/語系觀測與 60 分鐘閒置保底清理
+  // ----------------------------------------------------
+  console.log('\n--- 模組 5: BS-10 ~ BS-12 結構化日誌、Edge/語系解析與伺服器閒置房保底清理 ---');
+  {
+    // 5.1 Edge Region / Version / BCP-47 Lang / Video Summary 驗證
+    assert(extractEdgeRegion({ 'fly-region': 'TPE' }) === 'tpe', 'extractEdgeRegion 正確解析 Fly.io 3 碼 Edge POP (tpe)');
+    assert(extractEdgeRegion({ 'fly-region': 'nrt' }) === 'nrt', 'extractEdgeRegion 正確解析 Fly.io nrt');
+    assert(extractEdgeRegion({ 'cf-ipcountry': 'TW' }) === 'cf:tw', 'extractEdgeRegion 相容解析 Cloudflare CF-IPCountry (cf:tw)');
+    assert(extractEdgeRegion({ 'fly-region': 'invalid-region' }) === 'direct', 'extractEdgeRegion 拒絕異常標頭並降級為 direct');
+    assert(extractEdgeRegion({}) === 'direct', 'extractEdgeRegion 無標頭時回傳 direct');
+
+    assert(extractClientVersion({ auth: { version: 'v2.12.1' } }) === '2.12.1', 'extractClientVersion 正確提取並正規化 auth.version');
+    assert(extractClientVersion({ query: { ver: '2.13.0-beta.1' } }) === '2.13.0-beta.1', 'extractClientVersion 支援 query.ver 與 prerelease');
+    assert(extractClientVersion({ auth: { version: 'evil\r\n9.9.9' } }) === 'legacy', 'extractClientVersion 拒絕非法版本注入並降級為 legacy');
+
+    assert(sanitizeBcp47Lang('zh-CN') === 'zh-CN' && sanitizeBcp47Lang('en-US') === 'en-US', 'sanitizeBcp47Lang 放行標準 BCP 47 語系');
+    assert(sanitizeBcp47Lang('zh-TW\r\nFAKE') === undefined && sanitizeBcp47Lang('a'.repeat(20)) === undefined, 'sanitizeBcp47Lang 攔截換行注入與超長語系');
+
+    assert(
+      formatVideoLogSummary('https://www.bilibili.com/video/BV1a1oSYyE4W?spm_id_from=333&vd_source=secret') === 'bili:BV1a1oSYyE4W',
+      'formatVideoLogSummary 輸出脫敏影片識別碼且剝離所有查詢參數'
+    );
+
+    // 5.2 logfmt 與 json 格式化、機敏欄位黑名單阻斷與 CRLF 清毒
+    const logfmtLine = formatLogLine(
+      'info',
+      'ROOM_JOIN',
+      {
+        room: 'SSCTUO',
+        user: 'user_abc\r\nFAKE',
+        lang: 'zh-CN',
+        edge: 'hkg',
+        resumeToken: 'TOP_SECRET_TOKEN',
+        ip: '192.168.1.100',
+        clientIp: '127.0.0.1',
+        event: 'SHOULD_NOT_DUPLICATE',
+        members: 2
+      },
+      'logfmt'
+    );
+    assert(
+      logfmtLine.startsWith('[INFO]') &&
+        logfmtLine.includes('event=ROOM_JOIN') &&
+        logfmtLine.includes('room=SSCTUO') &&
+        logfmtLine.includes('lang=zh-CN') &&
+        logfmtLine.includes('edge=hkg') &&
+        !logfmtLine.includes('TOP_SECRET_TOKEN') &&
+        !logfmtLine.includes('192.168.1.100') &&
+        !logfmtLine.includes('127.0.0.1') &&
+        !logfmtLine.includes('SHOULD_NOT_DUPLICATE') &&
+        !logfmtLine.includes('\r') &&
+        !logfmtLine.includes('\n'),
+      'BS-12: formatLogLine(logfmt) 產出 Loki 相容單行格式、阻斷機敏鍵與重複 event 鍵並清除 CRLF'
+    );
+
+    const jsonLine = formatLogLine('warn', 'CONN_IDLE_DROP', { sid: 's1', aliveSec: 60, token: 'secret' }, 'json');
+    const parsedJson = JSON.parse(jsonLine);
+    assert(
+      parsedJson.level === 'WARN' && parsedJson.event === 'CONN_IDLE_DROP' && parsedJson.aliveSec === 60 && parsedJson.token === undefined,
+      'BS-12: formatLogLine(json) 產出有效 JSON 並剝離敏感 token 鍵'
+    );
+
+    // 5.3 RoomManager 60 分鐘伺服器保底閒置清理 (3 小時電影播完+60分 / 單人房+60分)
+    const idleMgr = new RoomManager();
+    const t0 = 1_700_000_000_000;
+    const SIXTY_MIN = 60 * 60 * 1000;
+
+    // 情境 A：兩人看 3 小時電影，期間播放中心跳持續呼叫 recordRoomActivity -> 不應被回收
+    const movieRoom = idleMgr.createRoom('host_m', 'u_host_m', 'https://www.bilibili.com/video/BV1a1oSYyE4W', false, 'DEFAULT', 'zh-CN');
+    idleMgr.joinRoom(movieRoom.roomId, 'guest_m', 'u_guest_m');
+    idleMgr.recordRoomActivity(movieRoom, t0 + 180 * 60 * 1000); // 3 小時電影結束瞬間
+    assert(
+      idleMgr.collectIdleRooms(SIXTY_MIN, t0 + 239 * 60 * 1000).length === 0,
+      'BS-11 伺服器保底: 3 小時電影播完掛著不動 59 分鐘內尚未觸發伺服器強制關房'
+    );
+    const idleAt60 = idleMgr.collectIdleRooms(SIXTY_MIN, t0 + 240 * 60 * 1000);
+    assert(
+      idleAt60.length === 1 && idleAt60[0].room.roomId === movieRoom.roomId && idleAt60[0].reason === 'IDLE_ACTIVITY',
+      'BS-11 伺服器保底: 電影播完掛著不動滿 60 分鐘 (無播放中心跳) 精準標記為 IDLE_ACTIVITY'
+    );
+    const evictedSids = idleMgr.destroyRoomForIdle(movieRoom.roomId, 'IDLE_ACTIVITY', t0 + 240 * 60 * 1000);
+    assert(
+      evictedSids.length === 2 && idleMgr.getRoom(movieRoom.roomId) === undefined && idleMgr.getRoomBySocketId('host_m') === undefined,
+      'BS-11 伺服器保底: destroyRoomForIdle 完整清除房間與所有成員 socketToRoom 索引'
+    );
+
+    // 情境 B：單人空房即使持續有本地活動，獨自掛滿 60 分鐘仍應被標記 IDLE_SOLO
+    const soloRoom = idleMgr.createRoom('host_solo', 'u_solo', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', false, 'DEFAULT', 'zh-TW');
+    soloRoom.soloSince = t0;
+    soloRoom.lastActivityAt = t0 + 55 * 60 * 1000;
+    const soloIdle = idleMgr.collectIdleRooms(SIXTY_MIN, t0 + 60 * 60 * 1000);
+    assert(
+      soloIdle.length === 1 && soloIdle[0].room.roomId === soloRoom.roomId && soloIdle[0].reason === 'IDLE_SOLO',
+      'BS-11 伺服器保底: 單人空房持續滿 60 分鐘精準標記為 IDLE_SOLO'
+    );
+    idleMgr.destroyRoomForIdle(soloRoom.roomId, 'IDLE_SOLO', t0 + 60 * 60 * 1000);
+
+    // 5.4 server/src/index.ts 關鍵防線程式碼檢核 (60s 孤兒踢除、去重舊連線主動斷開、currentUrl 回寫、回魂 isReconnecting、INIT_SYNC 節流)
+    const serverIndexSrc = fs.readFileSync(path.join(__dirname, 'src/index.ts'), 'utf8');
+    assert(
+      serverIndexSrc.includes('ERR_IDLE_SOCKET') &&
+        serverIndexSrc.includes('ERR_CONNECTION_REPLACED') &&
+        serverIndexSrc.includes('ERR_ROOM_IDLE_TIMEOUT') &&
+        serverIndexSrc.includes('ROOM_URL_SYNC') &&
+        serverIndexSrc.includes('SYNC_PULL_BURST') &&
+        serverIndexSrc.includes('INIT_SYNC_THROTTLE_MS') &&
+        serverIndexSrc.includes('isReconnecting'),
+      'BS-10 ~ BS-12: server/src/index.ts 完整實裝孤兒連線踢除、去重斷開、60m 閒置保底、currentUrl 自動回寫、INIT_SYNC 節流與回魂標記'
+    );
   }
 
   // ----------------------------------------------------

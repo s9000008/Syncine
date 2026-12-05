@@ -1,12 +1,22 @@
 import crypto from 'crypto';
 import { RoomState, RoomMember, ConnectionMode, SyncData } from './types';
-import { sanitizeLog } from './utils';
+import { formatVideoLogSummary, logEvent } from './logger';
 
 export const MAX_ROOM_MEMBERS = 100;
 export const DEFAULT_MAX_ROOMS = Math.max(
   1,
   Number.parseInt(process.env.MAX_ROOMS || '1000', 10) || 1000
 );
+export const DEFAULT_ROOM_IDLE_TIMEOUT_MS = Math.max(
+  1000,
+  Number.parseInt(process.env.ROOM_IDLE_TIMEOUT_MS || String(60 * 60 * 1000), 10) || 60 * 60 * 1000
+);
+
+export interface IdleRoomCandidate {
+  room: RoomState;
+  reason: 'IDLE_ACTIVITY' | 'IDLE_SOLO';
+  memberSocketIds: string[];
+}
 
 export class RoomManager {
   private rooms: Map<string, RoomState> = new Map();
@@ -37,6 +47,30 @@ export class RoomManager {
    */
   public setHostTimeoutCallback(cb: (room: RoomState) => void) {
     this.onHostTimeoutCallback = cb;
+  }
+
+  /**
+   * 查詢特定 Socket 當前所屬房間與成員摘要（供離線／退房日誌關聯使用）
+   */
+  public getMemberInfo(socketId: string): { roomId: string; userId: string; isHost: boolean } | undefined {
+    const roomId = this.socketToRoom.get(socketId);
+    if (!roomId) return undefined;
+    const room = this.rooms.get(roomId);
+    if (!room) return undefined;
+    const member = room.members.get(socketId);
+    if (!member) return undefined;
+    return {
+      roomId: room.roomId,
+      userId: member.userId,
+      isHost: member.isHost || room.hostSocketId === socketId
+    };
+  }
+
+  /**
+   * 刷新房間有效觀影活動時間（僅主動操作、換片、入房與播放中 HEARTBEAT 呼叫；paused=true 心跳不得呼叫）
+   */
+  public recordRoomActivity(room: RoomState, now: number = Date.now()): void {
+    room.lastActivityAt = now;
   }
 
   /**
@@ -97,17 +131,18 @@ export class RoomManager {
     this.leavePreviousRoomIfNeeded(socketId);
 
     if (this.rooms.size >= this.maxRooms) {
-      console.warn(`[RoomManager] 伺服器房間數已達上限 (${this.maxRooms})，拒絕建立新房間`);
+      logEvent('warn', 'ROOM_CAPACITY_FULL', { maxRooms: this.maxRooms, sid: socketId });
       throw new Error('ERR_ROOM_FULL');
     }
 
+    const now = Date.now();
     const roomId = this.generateRoomId();
     const hostResumeToken = this.generateResumeToken();
     const hostMember: RoomMember = {
       socketId,
       userId,
       isHost: true,
-      joinedAt: Date.now()
+      joinedAt: now
     };
 
     const room: RoomState = {
@@ -121,14 +156,15 @@ export class RoomManager {
       isSelfHosted,
       mode,
       stateSeq: 0,
+      createdAt: now,
+      lastActivityAt: now,
+      soloSince: now,
       members: new Map([[socketId, hostMember]])
     };
 
     this.rooms.set(roomId, room);
     this.socketToRoom.set(socketId, roomId);
 
-    const langStr = hostLanguage ? `語系: ${sanitizeLog(hostLanguage)}` : '語系: 未提供';
-    console.log(`[RoomManager] 房間建立成功: ${sanitizeLog(roomId)} (Host: ${sanitizeLog(userId)}, Socket: ${sanitizeLog(socketId)}, ${langStr})`);
     return room;
   }
 
@@ -165,7 +201,7 @@ export class RoomManager {
     // 檢查房間人數上限 (上限 100 人，若為原房成員或合法房主重連回魂則不受限制)
     const isExistingMember = room.members.has(socketId) || isAuthenticHost || hasSameUserMember;
     if (!isExistingMember && room.members.size >= MAX_ROOM_MEMBERS) {
-      console.warn(`[RoomManager] 房間 ${sanitizeLog(room.roomId)} 已達人數上限 (${MAX_ROOM_MEMBERS} 人)，拒絕新成員加入: ${sanitizeLog(userId)}`);
+      logEvent('warn', 'ROOM_FULL', { room: room.roomId, user: userId, maxMembers: MAX_ROOM_MEMBERS });
       return { success: false, error: 'ERR_ROOM_FULL', code: 'ERR_ROOM_FULL' };
     }
 
@@ -173,7 +209,7 @@ export class RoomManager {
     if (room.emptyRoomTimer) {
       clearTimeout(room.emptyRoomTimer);
       room.emptyRoomTimer = undefined;
-      console.log(`[RoomManager] 成員回歸房間 ${sanitizeLog(room.roomId)}，取消空房銷毀倒數`);
+      logEvent('info', 'ROOM_GRACE', { room: room.roomId, state: 'CANCELLED', user: userId });
     }
 
     const evictedSocketIds: string[] = [];
@@ -197,12 +233,18 @@ export class RoomManager {
       if (room.hostDisconnectTimer) {
         clearTimeout(room.hostDisconnectTimer);
         room.hostDisconnectTimer = undefined;
-        console.log(`[RoomManager] 房主驗證憑證成功，取消離線倒數並恢復房主身分: ${sanitizeLog(room.roomId)}`);
+        logEvent('info', 'ROOM_HOST_RESTORED', { room: room.roomId, user: userId, sid: socketId });
       }
       room.hostSocketId = socketId;
       room.hostUserId = userId;
     } else if (userId === room.hostUserId && !isAuthenticHost) {
-      console.warn(`[Security Alert] 偵測到未持有效憑證之使用者 ${sanitizeLog(userId)} 嘗試以房主 ID 入房，強制降級為普通觀眾`);
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'JOIN_ROOM',
+        room: room.roomId,
+        user: userId,
+        sid: socketId,
+        code: 'HOST_IMPERSONATION_DEMOTED'
+      });
       if (!room.members.has(room.hostSocketId) && !room.hostDisconnectTimer) {
         this.startHostDisconnectTimer(room);
       }
@@ -211,18 +253,20 @@ export class RoomManager {
       this.startHostDisconnectTimer(room);
     }
 
+    const now = Date.now();
     const isHost = isAuthenticHost;
     const member: RoomMember = {
       socketId,
       userId,
       isHost,
-      joinedAt: Date.now()
+      joinedAt: now
     };
 
     room.members.set(socketId, member);
     this.socketToRoom.set(socketId, room.roomId);
+    room.lastActivityAt = now;
+    room.soloSince = room.members.size === 1 ? (room.soloSince ?? now) : undefined;
 
-    console.log(`[RoomManager] 使用者 ${sanitizeLog(userId)} (${isHost ? 'Host' : 'Guest'}) 加入房間 ${sanitizeLog(room.roomId)} (當前人數: ${room.members.size})`);
     return { success: true, room, isHost, evictedSocketIds };
   }
 
@@ -250,15 +294,25 @@ export class RoomManager {
     allowGuestControl: boolean
   ): { success: boolean; room?: RoomState; error?: string } {
     const room = this.getRoomBySocketId(socketId);
-    if (!room) return { success: false, error: '找不到對應房間' };
+    if (!room) return { success: false, error: 'ERR_ROOM_NOT_FOUND' };
 
     if (room.hostSocketId !== socketId) {
-      console.warn(`[RoomManager Security Warning] 非 Host 嘗試修改權限 (Socket: ${sanitizeLog(socketId)})`);
-      return { success: false, error: '權限不足：僅房主可修改權限' };
+      logEvent('warn', 'SEC_REJECT', {
+        action: 'TOGGLE_PERMISSION',
+        room: room.roomId,
+        sid: socketId,
+        code: 'ERR_HOST_ONLY'
+      });
+      return { success: false, error: 'ERR_HOST_ONLY' };
     }
 
     room.allowGuestControl = allowGuestControl;
-    console.log(`[RoomManager] 房間 ${sanitizeLog(room.roomId)} 權限更新: allowGuestControl = ${allowGuestControl}`);
+    room.lastActivityAt = Date.now();
+    logEvent('info', 'ROOM_PERM', {
+      room: room.roomId,
+      host: socketId,
+      allowGuestControl
+    });
     return { success: true, room };
   }
 
@@ -309,11 +363,84 @@ export class RoomManager {
   }
 
   /**
+   * 掃描達到伺服器保底閒置上限（預設 60 分鐘）之房間（跳過已進入空房寬限期之 0 人房）
+   */
+  public collectIdleRooms(
+    idleTimeoutMs: number = DEFAULT_ROOM_IDLE_TIMEOUT_MS,
+    now: number = Date.now()
+  ): IdleRoomCandidate[] {
+    const results: IdleRoomCandidate[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.members.size === 0) continue;
+      if (now - room.lastActivityAt >= idleTimeoutMs) {
+        results.push({
+          room,
+          reason: 'IDLE_ACTIVITY',
+          memberSocketIds: Array.from(room.members.keys())
+        });
+      } else if (
+        room.members.size === 1 &&
+        typeof room.soloSince === 'number' &&
+        now - room.soloSince >= idleTimeoutMs
+      ) {
+        results.push({
+          room,
+          reason: 'IDLE_SOLO',
+          memberSocketIds: Array.from(room.members.keys())
+        });
+      }
+    }
+    return results;
+  }
+
+  /**
+   * 強制銷毀逾時閒置房間並清理其成員索引，回傳需主動通知與斷開之 Socket ID 清單
+   */
+  public destroyRoomForIdle(
+    roomId: string,
+    reason: 'IDLE_ACTIVITY' | 'IDLE_SOLO' = 'IDLE_ACTIVITY',
+    now: number = Date.now()
+  ): string[] {
+    const normalizedId = roomId.toUpperCase();
+    const room = this.rooms.get(normalizedId);
+    if (!room) return [];
+
+    if (room.hostDisconnectTimer) {
+      clearTimeout(room.hostDisconnectTimer);
+      room.hostDisconnectTimer = undefined;
+    }
+    if (room.emptyRoomTimer) {
+      clearTimeout(room.emptyRoomTimer);
+      room.emptyRoomTimer = undefined;
+    }
+
+    const memberSocketIds = Array.from(room.members.keys());
+    for (const sid of memberSocketIds) {
+      if (this.socketToRoom.get(sid) === room.roomId) {
+        this.socketToRoom.delete(sid);
+      }
+    }
+    room.members.clear();
+    this.rooms.delete(room.roomId);
+
+    const lifetimeSec = Math.max(0, Math.round((now - room.createdAt) / 1000));
+    logEvent('warn', 'ROOM_DESTROY', {
+      room: room.roomId,
+      reason,
+      membersEvicted: memberSocketIds.length,
+      url: formatVideoLogSummary(room.currentUrl),
+      lifetimeSec
+    });
+
+    return memberSocketIds;
+  }
+
+  /**
    * 啟動房主離線 30 秒換人計時器
    */
   private startHostDisconnectTimer(room: RoomState) {
     if (room.hostDisconnectTimer) return;
-    console.log(`[RoomManager] 房主離線，啟動 30 秒等待重新連線計時器: ${sanitizeLog(room.roomId)}`);
+    logEvent('warn', 'ROOM_HOST_GRACE', { room: room.roomId, graceSec: 30 });
     room.hostDisconnectTimer = setTimeout(() => {
       const currentRoom = this.rooms.get(room.roomId);
       if (!currentRoom) return;
@@ -331,12 +458,18 @@ export class RoomManager {
         currentRoom.hostSocketId = newHost.socketId;
         currentRoom.hostUserId = newHost.userId;
         currentRoom.hostResumeToken = this.generateResumeToken();
-        console.log(`[RoomManager] 30秒逾時！房間 ${sanitizeLog(room.roomId)} 新 Host 提升為: ${sanitizeLog(newHost.userId)} (已簽發新憑證)`);
+        logEvent('info', 'ROOM_HOST_TRANSFER', {
+          room: currentRoom.roomId,
+          newHost: newHost.userId,
+          sid: newHost.socketId,
+          members: currentRoom.members.size
+        });
         if (this.onHostTimeoutCallback) {
           this.onHostTimeoutCallback(currentRoom);
         }
       }
     }, 30000);
+    room.hostDisconnectTimer.unref?.();
   }
 
   /**
@@ -346,7 +479,7 @@ export class RoomManager {
     socketId: string,
     onHostTimeout?: (room: RoomState) => void,
     isExplicitLeave = false
-  ): { roomId?: string; isHost: boolean; roomClosed: boolean } {
+  ): { roomId?: string; isHost: boolean; roomClosed: boolean; remainingMembers?: number } {
     if (onHostTimeout) {
       this.onHostTimeoutCallback = onHostTimeout;
     }
@@ -363,21 +496,26 @@ export class RoomManager {
     const isHost = member?.isHost || room.hostSocketId === socketId;
     room.members.delete(socketId);
 
-    console.log(`[RoomManager] Socket ${sanitizeLog(socketId)} 離開房間 ${sanitizeLog(roomId)} (剩餘人數: ${room.members.size})`);
-
     // 處理全空狀態
     if (room.members.size === 0) {
+      room.soloSince = undefined;
+      const lifetimeSec = Math.max(0, Math.round((Date.now() - room.createdAt) / 1000));
+
       // 若為主動點選退出 (Explicit Leave)，直接立即清理
       if (isExplicitLeave) {
         if (room.hostDisconnectTimer) clearTimeout(room.hostDisconnectTimer);
         if (room.emptyRoomTimer) clearTimeout(room.emptyRoomTimer);
         this.rooms.delete(roomId);
-        console.log(`[RoomManager] 房間 ${sanitizeLog(roomId)} 主動退出且無成員，立即銷毀`);
-        return { roomId, isHost, roomClosed: true };
+        logEvent('info', 'ROOM_DESTROY', {
+          room: roomId,
+          reason: 'EXPLICIT_EMPTY',
+          lifetimeSec
+        });
+        return { roomId, isHost, roomClosed: true, remainingMembers: 0 };
       }
 
       // 若為突發斷線 (網路抖動、伺服器重啟)，啟動 60 秒房間保留寬限期 (Grace Period)
-      console.log(`[RoomManager] 房間 ${sanitizeLog(roomId)} 成員數為 0，啟動 60 秒保留寬限期 (Grace Period)`);
+      logEvent('warn', 'ROOM_GRACE', { room: roomId, state: 'START', graceSec: 60 });
       if (room.hostDisconnectTimer) {
         clearTimeout(room.hostDisconnectTimer);
         room.hostDisconnectTimer = undefined;
@@ -389,11 +527,21 @@ export class RoomManager {
         const currentRoom = this.rooms.get(roomId);
         if (currentRoom && currentRoom.members.size === 0) {
           this.rooms.delete(roomId);
-          console.log(`[RoomManager] 房間 ${sanitizeLog(roomId)} 60 秒寬限期結束且無成員重連，自動銷毀`);
+          const totalLifetimeSec = Math.max(0, Math.round((Date.now() - currentRoom.createdAt) / 1000));
+          logEvent('info', 'ROOM_DESTROY', {
+            room: roomId,
+            reason: 'GRACE_EXPIRED',
+            lifetimeSec: totalLifetimeSec
+          });
         }
       }, 60000);
+      room.emptyRoomTimer.unref?.();
 
-      return { roomId, isHost, roomClosed: false };
+      return { roomId, isHost, roomClosed: false, remainingMembers: 0 };
+    }
+
+    if (room.members.size === 1) {
+      room.soloSince = Date.now();
     }
 
     // 若房主離線且房內還有其他成員，啟動 30 秒換人倒數
@@ -401,6 +549,6 @@ export class RoomManager {
       this.startHostDisconnectTimer(room);
     }
 
-    return { roomId, isHost, roomClosed: false };
+    return { roomId, isHost, roomClosed: false, remainingMembers: room.members.size };
   }
 }

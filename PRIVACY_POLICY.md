@@ -40,7 +40,7 @@ Syncine（以下簡稱「本擴充套件」）致力於保障每位使用者的�
 
 ## 3. 同步傳輸機制、第三方信令與資料暫存聲明
 - **僅傳送控制訊號與最小化識別欄位**：房間內同步傳遞的數據僅包含播放動作（`PLAY` / `PAUSE` / `SEEK` / `HEARTBEAT`）、影片當前秒數 (`currentTime`)、播放倍速 (`playbackRate`)、操作時間戳 (`timestamp`) 及經安全清洗後之目標影片標準網址；中繼伺服器模式下建房與加房會傳送瀏覽器本機隨機生成之匿名識別碼 (`userId`) 與選填之介面語系代碼 (`language`，僅供伺服器端運行日誌觀測，絕不廣播給房間內其他成員)。
-- **揮發性記憶體與伺服器運行日誌**：官方中繼伺服器僅於揮發性記憶體維持房間狀態（房主主動退房時立即清除，全員意外斷線超過 60 秒自動銷毀）。為維持服務可用性與資安防禦（例如 HTTP 415 異常壓縮酬載阻斷與 DoS 限流），伺服器標準輸出運行日誌會暫時記錄匿名化事件、安全警告及觸發異常安全防線請求之來源 IP，不會建立長期追蹤檔案庫。
+- **揮發性記憶體與伺服器運行日誌**：官方中繼伺服器僅於揮發性記憶體維持房間狀態（房主主動退房時立即清除，全員意外斷線超過 60 秒自動銷毀）。為維持服務可用性、區域延遲優化與資安防禦（例如 HTTP 415 異常壓縮酬載阻斷與 DoS 限流），伺服器標準輸出運行日誌會暫時記錄匿名化事件、由基礎設施邊緣節點提供之粗粒度區域代碼（如 `nrt`、`hkg`，不含精確定位與個人資料）、安全警告及觸發異常安全防線請求之來源 IP，不會建立長期追蹤檔案庫。
 - **不涉及影音串流**：本套件絕不重播、轉播、下載或側錄任何視訊與音訊本體。所有影音內容皆直接由各合法串流平台官方伺服器向使用者各自的瀏覽器串流（使用者須具備該平台之合法觀看權限）。
 - **WebRTC P2P 直連與 STUN IP 交換揭露**：
   - 當使用「WebRTC P2P 直連」模式時，瀏覽器會透過公開信令服務（PeerJS Broker `0.peerjs.com`）交換隨機房間配對信令，並透過公共 STUN 伺服器（Google `stun.l.google.com` 與 Cloudflare `stun.cloudflare.com`）執行標準 NAT 網路穿透握手；依 WebRTC 協定特性，雙方端點之網路位址（ICE Candidate）會於建立直連過程中進行技術性交換。
@@ -86,7 +86,7 @@ All requested permissions are strictly scoped to Syncine's single purpose—real
 
 ## 3. Synchronization Architecture, Retention & WebRTC Disclosure
 - **Minimal Control Signals Only**: Syncine only transmits playback actions (`PLAY`, `PAUSE`, `SEEK`, `HEARTBEAT`), `currentTime`, `playbackRate`, operation `timestamp`, and canonicalized video URLs. In Relay mode, a randomly generated anonymous `userId` and optional UI `language` code (logged only on the server for diagnostics and never broadcast to other room members) are included during room creation/joining.
-- **Ephemeral Server State & Security Logs**: The official relay server holds room state strictly in volatile memory (deleted immediately on explicit host leave, or after a 60-second empty-room grace period). Transient stdout operational/security logs may temporarily record anonymized events, rate-limit alerts, or source IP addresses on blocked anomalous requests (e.g., HTTP 415 compressed-payload defense) without building persistent tracking profiles.
+- **Ephemeral Server State & Security Logs**: The official relay server holds room state strictly in volatile memory (deleted immediately on explicit host leave, or after a 60-second empty-room grace period). Transient stdout operational/security logs may temporarily record anonymized events, coarse infrastructure edge region codes (e.g., `nrt`, `hkg`, without precise geolocation or personal identifiers) for latency optimization, rate-limit alerts, or source IP addresses on blocked anomalous requests (e.g., HTTP 415 compressed-payload defense) without building persistent tracking profiles.
 - **WebRTC P2P Signaling & STUN**: In Direct WebRTC P2P mode, initial room-code discovery uses the public PeerJS signaling broker (`0.peerjs.com`) and NAT traversal uses public STUN servers (Google `stun.l.google.com` and Cloudflare `stun.cloudflare.com`), which inherently exchanges ICE network endpoint IP candidates per standard WebRTC negotiation. Once established, playback sync messages travel directly between peers over encrypted WebRTC DataChannels.
 - **Redacted Local Diagnostics**: Connection diagnostic reports are generated locally only when you explicitly click "Report to GitHub" or "Copy Report", summarizing extension version and basic OS/browser family while automatically masking IP addresses and room/user identifiers.
 
