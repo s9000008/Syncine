@@ -42,7 +42,7 @@ async function bundleTsModule(relEntry, outName) {
 
 async function run() {
   console.log('====================================================');
-  console.log('🧪 Syncine 3.0.0 試驗模組自動化驗證 (v3.0.0-exp)');
+  console.log('🧪 Syncine 3.0.0 試驗模組自動化驗證 (v3.0.0)');
   console.log('====================================================');
 
   const subtitleMod = await bundleTsModule('src/theater/subtitleParser.ts', 'v3_subtitle.mjs');
@@ -153,7 +153,7 @@ Dialogue: 0,0:01:02.50,0:01:06.00,Default,,0,0,0,,{\\an8\\fad(100,100)}你好, �
   const manifestObj = JSON.parse(fs.readFileSync(path.join(__dirname, 'src/manifest.json'), 'utf-8'));
   assert(manifestObj.permissions.includes('sidePanel'), 'Manifest 註冊零警告 sidePanel 權限');
   assert(manifestObj.side_panel?.default_path === 'src/sidepanel/index.html', 'Manifest 設定 side_panel.default_path');
-  assert(manifestObj.version_name === '3.0.0-exp', 'Manifest 標註 version_name 為 3.0.0-exp 試驗版本');
+  assert(manifestObj.version === '3.0.0' && !manifestObj.version_name, 'Manifest 版本號統一設定為純淨 3.0.0');
   for (const forbidden of ['<all_urls>', 'desktopCapture', 'management', 'debugger']) {
     assert(!manifestObj.permissions.includes(forbidden), `Manifest 絕未宣告高風險權限 "${forbidden}"`);
   }

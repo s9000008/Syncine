@@ -51,7 +51,7 @@ export default function SidePanel() {
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-bold text-sm sc-brand-gradient truncate">{t.app.name}</span>
             <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-sc-accent/15 text-sc-accent-text border border-sc-accent/30">
-              v3.0.0-exp
+              v3.0.0
             </span>
           </div>
 
