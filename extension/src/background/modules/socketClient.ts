@@ -1,27 +1,26 @@
 import { io, Socket } from 'socket.io-client';
-import {
-  RoomStateInfo,
-  getCanonicalVideoUrl,
-  getVideoIdentifier,
-  isNonVideoBrowsePage,
-  validateSyncData
-} from '../../types/protocol';
+import { ConnectionMode, RoomStateInfo, SyncData } from '../../types/protocol';
 import { APP_VERSION } from '../../version';
 import { sanitizeLog } from '../../utils/sanitize';
-import {
-  getRoomState,
-  getUserId,
-  persistRoomSession,
-  setRoomState,
-  touchRoomPlaybackActivity,
-  touchRoomSessionActivity
-} from './session';
-import { broadcastRoomState, broadcastToVideoTabs, isUrlAllowed, verifyAndRedirect } from './redirector';
+import { getRoomState, getUserId, isSessionStale, persistRoomSession, setRoomState } from './session';
+import { broadcastRoomState } from './redirector';
 import { syncKeepAliveAlarm } from './keepAlive';
+import {
+  IRoomTransport,
+  TransportCapabilities,
+  TransportCreateRoomParams,
+  TransportCreateRoomResult,
+  TransportEventCallbacks,
+  TransportHealthResult,
+  TransportJoinRoomParams,
+  TransportJoinRoomResult
+} from './roomTransport';
 
 let socket: Socket | null = null;
 let memberCountSyncTimer: ReturnType<typeof setInterval> | null = null;
 let rejoinVerifyTimer: ReturnType<typeof setTimeout> | null = null;
+let boundCallbacks: TransportEventCallbacks | null = null;
+
 const REJOIN_VERIFY_TIMEOUT_MS = 8000;
 const LEAVE_FLUSH_DELAY_MS = 80;
 
@@ -97,11 +96,17 @@ export function disconnectSocket(notifyLeave: boolean = false): void {
 }
 
 function teardownRoomOnTerminalServerSignal(code?: string): void {
+  const notifyPopup = Boolean(code && NOTICE_POPUP_CODES.has(code));
+  if (boundCallbacks) {
+    boundCallbacks.onTerminalDisconnect(code, notifyPopup);
+    disconnectSocket(false);
+    return;
+  }
   setRoomState(null);
   persistRoomSession(null);
   syncKeepAliveAlarm(false);
   broadcastRoomState(null);
-  if (code && NOTICE_POPUP_CODES.has(code) && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+  if (notifyPopup && code && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
     chrome.runtime
       .sendMessage({
         type: 'CS_CONNECTION_STATUS_CHANGED',
@@ -113,7 +118,7 @@ function teardownRoomOnTerminalServerSignal(code?: string): void {
 }
 
 /**
- * 建立與維護 Socket.IO 中繼連線 (含斷線自動重連與房間回魂)
+ * 建立與維護 Socket.IO 中繼連線 (純傳輸與自動重連回魂；房間業務統一由 TransportEventCallbacks 交由 RoomCoordinator 處理)
  */
 export function initSocketConnection(serverUrl: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
@@ -178,7 +183,6 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
 
       const shouldRejoinRoom = shouldRejoinRelayRoom(connectCount, currentRoomState);
 
-      // 若為斷線後的重新連線或 Service Worker 喚醒還原工作階段，維持 RECONNECTING 並主動發送 JOIN_ROOM 進行房間狀態回魂與存活核驗，僅於 JOIN_ROOM_SUCCESS 確認房間存活後才轉為 CONNECTED 並持久化
       if (shouldRejoinRoom) {
         currentRoomState.connectionStatus = 'RECONNECTING';
         console.log(
@@ -203,11 +207,7 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
             console.warn(
               `[Background Reconnect] 回魂核驗逾時 (${REJOIN_VERIFY_TIMEOUT_MS}ms) 未獲伺服器確認，自動放棄過期房間並靜默重置: ${sanitizeLog(latest.roomId)}`
             );
-            setRoomState(null);
-            persistRoomSession(null);
-            syncKeepAliveAlarm(false);
-            broadcastRoomState(null);
-            disconnectSocket(false);
+            teardownRoomOnTerminalServerSignal();
           }
         }, REJOIN_VERIFY_TIMEOUT_MS);
       } else {
@@ -236,143 +236,51 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
       }
       console.log(`[Background Reconnect] 正在嘗試重新連線至伺服器 (第 ${attempt} 次)...`);
       if (currentRoomState.connectionStatus !== 'RECONNECTING') {
-        currentRoomState.connectionStatus = 'RECONNECTING';
-        broadcastRoomState(currentRoomState);
-      }
-    });
-
-    // 接收 SYNC_STATE 訊息轉發至 Content Script（同步補齊中繼端 currentUrl 校準與播放活躍追蹤）
-    newSocket.on('SYNC_STATE', (data) => {
-      const currentRoomState = getRoomState();
-      if (currentRoomState?.mode === 'P2P' && currentRoomState?.p2pStatus === 'CONNECTED') {
-        return;
-      }
-      const syncPacket = data?.data || data;
-      const checked = validateSyncData(syncPacket, true);
-      if (!checked) {
-        console.warn('[Background Security Drop] 捨棄格式無效的中繼 SYNC_STATE 封包');
-        return;
-      }
-
-      // 規格 BS-11：僅主動操作與播放中心跳 (paused===false) 刷新播放活躍時間；paused===true 不重置 30 分鐘閒置計時
-      if (checked.action !== 'HEARTBEAT' || checked.paused === false) {
-        touchRoomPlaybackActivity(currentRoomState);
-      } else {
-        touchRoomSessionActivity(currentRoomState);
-      }
-
-      // 規格 BS-10：中繼觀眾端收到合法房主心跳或初始無目標頁之有效 videoUrl 時，自動校準房間 currentUrl 並同步 Popup
-      if (
-        currentRoomState &&
-        !currentRoomState.isHost &&
-        checked.videoUrl &&
-        isUrlAllowed(checked.videoUrl) &&
-        !isNonVideoBrowsePage(checked.videoUrl) &&
-        (checked.action === 'HEARTBEAT' ||
-          !currentRoomState.currentUrl ||
-          isNonVideoBrowsePage(currentRoomState.currentUrl))
-      ) {
-        if (getVideoIdentifier(currentRoomState.currentUrl) !== getVideoIdentifier(checked.videoUrl)) {
-          currentRoomState.currentUrl = checked.videoUrl;
-          persistRoomSession(currentRoomState);
-          if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-            chrome.runtime
-              .sendMessage({
-                type: 'CS_ROOM_STATE_CHANGED',
-                payload: currentRoomState
-              })
-              .catch(() => {});
-          }
+        if (boundCallbacks) {
+          boundCallbacks.onConnectionStatusChanged('RECONNECTING');
+        } else {
+          currentRoomState.connectionStatus = 'RECONNECTING';
+          broadcastRoomState(currentRoomState);
         }
       }
-
-      broadcastToVideoTabs({
-        type: 'CS_SYNC_RECEIVED',
-        payload: data?.data ? { ...data, data: checked } : checked
-      });
     });
 
-    // 接收伺服器權威序號 ACK，通知發起方 Content Script 推進 lastAppliedSeq (規格 4.2.3)
+    // 所有房間業務事件皆以標準化回呼交由 RoomCoordinator 統一處理（零業務邏輯複製）
+    newSocket.on('SYNC_STATE', (data) => {
+      const syncPacket = data?.data || data;
+      boundCallbacks?.onSyncState(syncPacket, data);
+    });
+
     newSocket.on('SYNC_SEQ_ACK', (ack) => {
-      const currentRoomState = getRoomState();
-      if (currentRoomState?.mode === 'P2P' && currentRoomState?.p2pStatus === 'CONNECTED') {
-        return;
-      }
       if (!ack || typeof ack.seq !== 'number') return;
-      broadcastToVideoTabs({
-        type: 'CS_SYNC_SEQ_ACK',
-        payload: ack
-      });
+      boundCallbacks?.onSyncSeqAck(ack);
     });
 
-    // 接收 REQUEST_CURRENT_STATE (Host 被要求回傳當前狀態給新觀眾或回魂觀眾)
     newSocket.on('REQUEST_CURRENT_STATE', (data) => {
       console.log('[Background] 收到 REQUEST_CURRENT_STATE，請 Host Content Script 報備進度');
-      broadcastToVideoTabs({
-        type: 'CS_REQUEST_CURRENT_STATE',
-        payload: data
+      boundCallbacks?.onRequestCurrentState({
+        targetGuestSocketId: data?.targetGuestSocketId,
+        isReconnecting: Boolean(data?.isReconnecting)
       });
     });
 
-    // 接收 REDIRECT_ROOM 網頁跳轉（先通過白名單檢查，再寫入房間狀態，避免髒 URL 污染 session）
     newSocket.on('REDIRECT_ROOM', (data) => {
       console.log('[Background] 收到 REDIRECT_ROOM 網頁跳轉:', sanitizeLog(data?.data?.targetUrl));
       if (data?.data?.targetUrl) {
-        const cleanTarget = getCanonicalVideoUrl(data.data.targetUrl);
-        if (!isUrlAllowed(cleanTarget)) {
-          verifyAndRedirect(cleanTarget);
-          return;
-        }
-        const currentRoomState = getRoomState();
-        if (currentRoomState) {
-          currentRoomState.currentUrl = cleanTarget;
-          touchRoomPlaybackActivity(currentRoomState);
-          persistRoomSession(currentRoomState);
-        }
-        verifyAndRedirect(cleanTarget);
-        broadcastToVideoTabs({
-          type: 'CS_ROOM_STATE_CHANGED',
-          payload: currentRoomState
-        });
+        boundCallbacks?.onRedirectRoom(data.data.targetUrl);
       }
     });
 
-    // 接收 TOGGLE_PERMISSION 權限變更
     newSocket.on('TOGGLE_PERMISSION', (data) => {
-      const currentRoomState = getRoomState();
-      if (currentRoomState && data?.data) {
-        currentRoomState.allowGuestControl = Boolean(data.data.allowGuestControl);
-        persistRoomSession(currentRoomState);
-        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          chrome.runtime
-            .sendMessage({
-              type: 'CS_ROOM_STATE_CHANGED',
-              payload: currentRoomState
-            })
-            .catch(() => {});
-        }
+      if (data?.data) {
+        boundCallbacks?.onPermissionUpdated(Boolean(data.data.allowGuestControl));
       }
-      broadcastToVideoTabs({
-        type: 'CS_PERMISSION_UPDATED',
-        payload: data?.data
-      });
     });
 
-    // 接收伺服器定時或即時人數校準通知
     newSocket.on('MEMBER_COUNT_UPDATED', (data: { count: number }) => {
       console.log('[Background] 收到伺服器人數校準更新:', data?.count);
-      const currentRoomState = getRoomState();
-      if (currentRoomState && typeof data?.count === 'number') {
-        const prevCount = currentRoomState.connectedPeerCount ?? 1;
-        currentRoomState.connectedPeerCount = data.count;
-        if (data.count >= 2 && prevCount <= 1) {
-          currentRoomState.idleSince = undefined;
-          currentRoomState.lastPlaybackActivityAt = Date.now();
-        } else if (data.count <= 1 && prevCount >= 2 && !currentRoomState.idleSince) {
-          currentRoomState.idleSince = Date.now();
-        }
-        persistRoomSession(currentRoomState);
-        broadcastRoomState(currentRoomState);
+      if (typeof data?.count === 'number') {
+        boundCallbacks?.onMemberCountUpdated(data.count);
       }
     });
 
@@ -385,54 +293,30 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
       }
     }, 30000);
 
-    // 接收回魂/重連成功事件 (適用於自動重連後的回應與角色校準)
     newSocket.on('JOIN_ROOM_SUCCESS', (res: any) => {
       clearRejoinVerifyTimer();
       console.log('[Background] 收到 JOIN_ROOM_SUCCESS (回魂/校準成功):', sanitizeLog(res?.roomId));
-      const currentRoomState = getRoomState();
-      if (currentRoomState && currentRoomState.roomId === res.roomId) {
-        currentRoomState.isHost = Boolean(res.data?.isHost);
-        currentRoomState.allowGuestControl = Boolean(res.data?.allowGuestControl);
-        if (res.data?.currentUrl) {
-          currentRoomState.currentUrl = getCanonicalVideoUrl(res.data.currentUrl);
-        }
-        if (res.data?.resumeToken) {
-          currentRoomState.resumeToken = res.data.resumeToken;
-        } else if (!res.data?.isHost) {
-          currentRoomState.resumeToken = undefined;
-        }
-        currentRoomState.connectionStatus = 'CONNECTED';
-        persistRoomSession(currentRoomState);
-        broadcastRoomState(currentRoomState);
-      }
+      boundCallbacks?.onRejoinSuccess?.({
+        roomId: res?.roomId,
+        isHost: Boolean(res?.data?.isHost),
+        allowGuestControl: Boolean(res?.data?.allowGuestControl),
+        currentUrl: res?.data?.currentUrl,
+        resumeToken: res?.data?.resumeToken
+      });
     });
 
-    // 接收 HOST_PRIVILEGE_GRANTED (原房主離線逾時換人，新房主獲頒權限與 Token)
     newSocket.on('HOST_PRIVILEGE_GRANTED', (res: { resumeToken?: string }) => {
       console.log('[Background] 收到 HOST_PRIVILEGE_GRANTED，被正式提升為房主');
-      const currentRoomState = getRoomState();
-      if (currentRoomState) {
-        currentRoomState.isHost = true;
-        if (res?.resumeToken) {
-          currentRoomState.resumeToken = res.resumeToken;
-        }
-        persistRoomSession(currentRoomState);
-        broadcastRoomState(currentRoomState);
-      }
+      boundCallbacks?.onHostPrivilegeGranted?.(res?.resumeToken);
     });
 
-    // 接收 HOST_CHANGED (原房主離線逾時轉移廣播，同步校準房間內成員之房主狀態)
     newSocket.on('HOST_CHANGED', (res: { newHostUserId?: string }) => {
       console.log('[Background] 收到 HOST_CHANGED 房主轉移通知:', sanitizeLog(res?.newHostUserId));
-      const currentRoomState = getRoomState();
-      if (currentRoomState && res?.newHostUserId) {
-        currentRoomState.isHost = res.newHostUserId === getUserId();
-        persistRoomSession(currentRoomState);
-        broadcastRoomState(currentRoomState);
+      if (res?.newHostUserId) {
+        boundCallbacks?.onHostChanged?.(res.newHostUserId);
       }
     });
 
-    // 監聽伺服器錯誤（終止型錯誤碼立即清房並斷線，杜絕孤兒連線與重連迴圈）
     newSocket.on('ERROR', (err: any) => {
       clearRejoinVerifyTimer();
       console.warn('[Background] 收到伺服器錯誤通知:', sanitizeLog(err?.code || err?.message));
@@ -446,7 +330,9 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
 
       if (isTerminal) {
         if (currentRoomState) {
-          console.warn(`[Background] 收到終止型通知 (${sanitizeLog(code || msg)})，自動重置房間並斷開連線: ${sanitizeLog(currentRoomState.roomId)}`);
+          console.warn(
+            `[Background] 收到終止型通知 (${sanitizeLog(code || msg)})，自動重置房間並斷開連線: ${sanitizeLog(currentRoomState.roomId)}`
+          );
           teardownRoomOnTerminalServerSignal(code || 'ERR_ROOM_CLOSED');
         } else if (code === 'ERR_IDLE_SOCKET' || code === 'ERR_CONNECTION_REPLACED' || code === 'ERR_RATE_LIMITED') {
           disconnectSocket(false);
@@ -467,9 +353,252 @@ export function initSocketConnection(serverUrl: string): Promise<Socket> {
         return;
       }
       if (currentRoomState) {
-        currentRoomState.connectionStatus = 'DISCONNECTED';
-        broadcastRoomState(currentRoomState);
+        if (boundCallbacks) {
+          boundCallbacks.onConnectionStatusChanged('DISCONNECTED');
+        } else {
+          currentRoomState.connectionStatus = 'DISCONNECTED';
+          broadcastRoomState(currentRoomState);
+        }
       }
     });
   });
+}
+
+/**
+ * 中繼伺服器傳輸層實作 (封裝 Socket.IO DEFAULT / CUSTOM_IP 連線)
+ */
+export class RelayTransport implements IRoomTransport {
+  public readonly kind = 'RELAY' as const;
+  public readonly capabilities: TransportCapabilities = {
+    requiresJoinApproval: false,
+    supportsReconnection: true,
+    supportsHostTransfer: true
+  };
+
+  public bindEvents(callbacks: TransportEventCallbacks): void {
+    boundCallbacks = callbacks;
+  }
+
+  public async createRoom(params: TransportCreateRoomParams): Promise<TransportCreateRoomResult> {
+    try {
+      const s = await initSocketConnection(params.serverUrl);
+      return await new Promise<TransportCreateRoomResult>((resolve) => {
+        s.emit('CREATE_ROOM', {
+          event: 'CREATE_ROOM',
+          data: {
+            userId: params.userId,
+            currentUrl: params.currentUrl,
+            isSelfHosted: params.isSelfHosted,
+            mode: params.mode,
+            customServerUrl: params.mode === 'CUSTOM_IP' ? params.serverUrl : undefined,
+            language: params.language,
+            allowUniversal: params.allowUniversal,
+            allowGuestControl: params.allowGuestControl
+          }
+        });
+
+        let settled = false;
+        const cleanup = () => {
+          s.off('CREATE_ROOM_SUCCESS', onSuccess);
+          s.off('ERROR', onError);
+        };
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (!getRoomState()) {
+            disconnectSocket(false);
+          }
+          resolve({ success: false, error: 'ERR_SERVER_TIMEOUT', code: 'ERR_SERVER_TIMEOUT' });
+        }, 6000);
+
+        const onSuccess = (res: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          const resolvedAllowGuestControl = Boolean(res.data?.allowGuestControl) || params.allowGuestControl;
+          if (params.allowGuestControl && !res.data?.allowGuestControl) {
+            s.emit('TOGGLE_PERMISSION', {
+              event: 'TOGGLE_PERMISSION',
+              roomId: res.roomId,
+              data: { allowGuestControl: true }
+            });
+          }
+          resolve({
+            success: true,
+            roomId: res.roomId,
+            allowGuestControl: resolvedAllowGuestControl,
+            resumeToken: res.data?.resumeToken,
+            mode: (res.data?.mode as ConnectionMode) || params.mode
+          });
+        };
+
+        const onError = (err: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          if (!getRoomState()) {
+            disconnectSocket(false);
+          }
+          const code = err?.code || 'ERR_UNKNOWN';
+          resolve({ success: false, error: code, code });
+        };
+
+        s.once('CREATE_ROOM_SUCCESS', onSuccess);
+        s.once('ERROR', onError);
+      });
+    } catch (err: any) {
+      const code = err?.message || 'ERR_SERVER_UNREACHABLE';
+      return { success: false, error: code, code };
+    }
+  }
+
+  public async joinRoom(params: TransportJoinRoomParams): Promise<TransportJoinRoomResult> {
+    try {
+      const s = await initSocketConnection(params.serverUrl);
+      return await new Promise<TransportJoinRoomResult>((resolve) => {
+        s.emit('JOIN_ROOM', {
+          event: 'JOIN_ROOM',
+          roomId: params.roomId,
+          data: {
+            userId: params.userId,
+            mode: params.mode,
+            language: params.language,
+            resumeToken: params.resumeToken
+          }
+        });
+
+        let settled = false;
+        const cleanup = () => {
+          s.off('JOIN_ROOM_SUCCESS', onSuccess);
+          s.off('ERROR', onError);
+        };
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (!getRoomState()) {
+            disconnectSocket(false);
+          }
+          resolve({ success: false, error: 'ERR_SERVER_TIMEOUT', code: 'ERR_SERVER_TIMEOUT' });
+        }, 6000);
+
+        const onSuccess = (res: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          resolve({
+            success: true,
+            roomId: res.roomId,
+            isHost: res.data?.isHost ?? false,
+            allowGuestControl: Boolean(res.data?.allowGuestControl),
+            currentUrl: res.data?.currentUrl,
+            mode: (res.data?.mode as ConnectionMode) || params.mode,
+            resumeToken: res.data?.resumeToken
+          });
+        };
+
+        const onError = (err: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          if (!getRoomState()) {
+            disconnectSocket(false);
+          }
+          const code = err?.code || 'ERR_ROOM_NOT_FOUND';
+          resolve({ success: false, error: code, code });
+        };
+
+        s.once('JOIN_ROOM_SUCCESS', onSuccess);
+        s.once('ERROR', onError);
+      });
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'ERR_SERVER_UNREACHABLE',
+        code: 'ERR_SERVER_UNREACHABLE'
+      };
+    }
+  }
+
+  public sendSyncState(roomId: string, syncData: SyncData, targetGuestSocketId?: string): void {
+    const s = getSocket();
+    if (s) {
+      s.emit('SYNC_STATE', {
+        event: 'SYNC_STATE',
+        roomId,
+        targetGuestSocketId,
+        data: syncData
+      });
+    }
+  }
+
+  public sendRedirectRoom(roomId: string, targetUrl: string, allowUniversal: boolean): void {
+    const s = getSocket();
+    if (s) {
+      s.emit('REDIRECT_ROOM', {
+        event: 'REDIRECT_ROOM',
+        roomId,
+        data: {
+          targetUrl,
+          allowUniversal
+        }
+      });
+    }
+  }
+
+  public sendTogglePermission(roomId: string, allowGuestControl: boolean): void {
+    const s = getSocket();
+    if (s) {
+      s.emit('TOGGLE_PERMISSION', {
+        event: 'TOGGLE_PERMISSION',
+        roomId,
+        data: { allowGuestControl }
+      });
+    }
+  }
+
+  public sendRequestInitSync(roomId: string): void {
+    const s = getSocket();
+    if (s && s.connected) {
+      s.emit('REQUEST_INIT_SYNC', {
+        event: 'REQUEST_INIT_SYNC',
+        roomId
+      });
+    }
+  }
+
+  public async disconnect(graceful: boolean): Promise<void> {
+    disconnectSocket(graceful);
+  }
+
+  public async checkHealth(room: RoomStateInfo, now: number = Date.now()): Promise<TransportHealthResult> {
+    const s = getSocket();
+    if (s && s.connected && room.connectionStatus === 'CONNECTED') {
+      return { healthy: true };
+    }
+    if (isSessionStale(room, now)) {
+      return { healthy: false, shouldTeardown: true };
+    }
+    const isAlreadyReconnecting = Boolean(s && (s as any).active && !s.connected);
+    if (isAlreadyReconnecting) {
+      return { healthy: false, reconnecting: true };
+    }
+    if (room.serverUrl && (!s || !s.connected)) {
+      return { healthy: false, shouldReconnect: true };
+    }
+    return { healthy: false };
+  }
+
+  public async reconnect(room: RoomStateInfo): Promise<void> {
+    if (!room.serverUrl) return;
+    room.connectionStatus = 'RECONNECTING';
+    await initSocketConnection(room.serverUrl);
+  }
 }

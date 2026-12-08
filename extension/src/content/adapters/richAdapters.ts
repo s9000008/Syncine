@@ -1,10 +1,17 @@
 import { PlaybackStateProvider, VideoPlatformAdapter } from './types';
-import { findGenericVideoElement, isAdVideoElement, pickBestNonAdVideo } from './videoDomUtils';
+import {
+  findGenericVideoElement,
+  isAdVideoElement,
+  pickBestNonAdVideo,
+  queryAllVideosDeep,
+  querySelectorAllDeep,
+  querySelectorDeep
+} from './videoDomUtils';
 
 export function findNiconicoVideo(): HTMLVideoElement | null {
   const allVideos = Array.from(
     document.querySelectorAll(
-      '[data-name="VideoPlayer"] video, [data-name="MainVideoPlayer"] video, #MainVideoPlayer video, .MainVideoPlayer video, video'
+      '[data-name="VideoPlayer"] video, [data-name="MainVideoPlayer"] video, #MainVideoPlayer video, .MainVideoPlayer video, [class*="WatchVideoPlayer"] video, .PlayerContainer video, video'
     )
   ) as HTMLVideoElement[];
 
@@ -271,12 +278,12 @@ export const niconicoAdapter: VideoPlatformAdapter = {
     if (loc.search.includes('playlist=')) return true;
     return Boolean(
       document.querySelector(
-        '[data-anchor-area="next_video"], [aria-label*="次の動画"], [aria-label*="Next"], [class*="Series"] a, [class*="Playlist"] a'
+        '[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [data-anchor-area="playlist"], [aria-label*="次の動画"], [aria-label*="前の動画"], [aria-label*="Next" i], [aria-label*="Previous" i], [class*="Series"] a, [class*="Playlist"] a'
       )
     );
   },
   playlistClickSelector:
-    '[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="次の動画"], [class*="Series"] a, [class*="Playlist"] a',
+    '[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="次の動画"], [aria-label*="前の動画"], [aria-label*="Next" i], [aria-label*="Previous" i], [class*="Series"] a, [class*="Playlist"] a',
   playlistClickLabel: 'Niconico Next/Series Click',
   enablePlayCaptureLock: true,
   shouldIgnoreCapturePlay: (video) =>
@@ -301,7 +308,7 @@ export const anime1Adapter: VideoPlatformAdapter = {
 };
 
 export const bahamutAdapter: VideoPlatformAdapter = {
-  id: 'bahamut',
+  id: 'gamer',
   hostnames: ['gamer.com.tw'],
   findVideo: () =>
     pickBestNonAdVideo(
@@ -346,4 +353,82 @@ export const bahamutAdapter: VideoPlatformAdapter = {
   playlistClickLabel: 'Bahamut Episode/Next Click',
   enablePlayCaptureLock: true,
   shouldIgnoreCapturePlay: (video) => isAdVideoElement(video)
+};
+
+export function isPrimeTrailerVideo(video: HTMLVideoElement): boolean {
+  try {
+    if (
+      video.closest(
+        '[data-testid*="trailer" i], [data-testid*="hero" i], [data-automation-id*="trailer" i], [data-automation-id*="hero" i], [class*="trailer" i], [class*="Hero" i], [class*="background-video" i], [class*="preview" i]'
+      )
+    ) {
+      return true;
+    }
+    const isInMainPlayer = Boolean(
+      video.closest(
+        '#dv-web-player, .atvwebplayersdk-video-surface, .webPlayerSDKContainer, .webPlayerElement, .rendererContainer, [data-testid="web-player"]'
+      )
+    );
+    if (!isInMainPlayer && video.muted && video.loop) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function findPrimeVideo(): HTMLVideoElement | null {
+  const playerCandidates = Array.from(
+    document.querySelectorAll(
+      '#dv-web-player video, .atvwebplayersdk-video-surface video, .webPlayerSDKContainer video, .webPlayerElement video, .rendererContainer video, [data-testid="web-player"] video'
+    )
+  ) as HTMLVideoElement[];
+  const cleanPlayerVideos = playerCandidates.filter((v) => !isAdVideoElement(v) && !isPrimeTrailerVideo(v));
+  const pickedPlayer = pickBestNonAdVideo(cleanPlayerVideos);
+  if (pickedPlayer) return pickedPlayer;
+
+  const deepCandidates = queryAllVideosDeep(document).filter((v) => !isAdVideoElement(v) && !isPrimeTrailerVideo(v));
+  return pickBestNonAdVideo(deepCandidates);
+}
+
+export const disneyAdapter: VideoPlatformAdapter = {
+  id: 'disney',
+  hostnames: ['disneyplus.com'],
+  findVideo: () => {
+    const deepTargeted = querySelectorAllDeep(
+      'video.btm-media-client, #video-player video, .hive-media-client-video, btm-media-player video, disney-web-player video'
+    ) as HTMLVideoElement[];
+    return pickBestNonAdVideo(deepTargeted) || findGenericVideoElement();
+  },
+  isPlaylistSupported: (loc) => {
+    if (loc.pathname.toLowerCase().includes('/series/')) return true;
+    return Boolean(
+      querySelectorDeep(
+        '[data-testid*="next-episode"], [data-testid*="up-next"], [data-testid="episode-card"], [data-testid*="episode-card"], .up-next-card, [aria-label*="Next Episode" i], [aria-label*="下一集"], [aria-label*="次のエピソード"]'
+      )
+    );
+  },
+  playlistClickSelector:
+    '[data-testid*="next-episode"], [data-testid*="up-next"], [data-testid="episode-card"], [data-testid*="episode-card"], .up-next-card, [aria-label*="Next Episode" i], [aria-label*="下一集"], [aria-label*="次のエピソード"]',
+  playlistClickLabel: 'Disney+ Next/Episode Click'
+};
+
+export const primeAdapter: VideoPlatformAdapter = {
+  id: 'prime',
+  hostnames: ['primevideo.com', 'amazon.com'],
+  findVideo: () => findPrimeVideo(),
+  isPlaylistSupported: (loc) => {
+    if (loc.pathname.toLowerCase().includes('/watch') && loc.search.includes('gti=')) return true;
+    return Boolean(
+      document.querySelector(
+        '[data-testid="next-episode-button"], .next-episode, .dv-player-next-episode, .nextUpCard, [aria-label*="Next Episode" i], [aria-label*="下一集"], [aria-label*="次のエピソード"], [data-testid*="episode-list"], [data-automation-id*="ep-"], [data-testid="episode-item"], .fbl-episode-item'
+      )
+    );
+  },
+  playlistClickSelector:
+    '[data-testid="next-episode-button"], .next-episode, .dv-player-next-episode, .nextUpCard, [aria-label*="Next Episode" i], [aria-label*="下一集"], [aria-label*="次のエピソード"], [data-testid*="episode-list"] a, [data-automation-id*="ep-"], [data-testid="episode-item"], .fbl-episode-item',
+  playlistClickLabel: 'Prime Video Next/Episode Click',
+  enablePlayCaptureLock: true,
+  shouldIgnoreCapturePlay: (video) => isAdVideoElement(video) || isPrimeTrailerVideo(video)
 };

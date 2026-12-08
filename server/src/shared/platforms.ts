@@ -23,9 +23,23 @@ export interface PlatformDefinition {
   matchUrl: (url: URL) => boolean;
 }
 
+export const TWITCH_EXCLUDED_PATHS: readonly string[] = [
+  'directory',
+  'p',
+  'settings',
+  'search',
+  'videos',
+  'downloads',
+  'wallet',
+  'subscriptions',
+  'inventory',
+  'drops',
+  'moderator'
+];
+
 export const PLATFORM_REGISTRY: PlatformDefinition[] = [
   // ==========================================
-  // 正式支援開放平台 (Active Platforms - 18大平台：6 個已驗證 VERIFIED + 12 個實驗性 BETA)
+  // 正式支援開放平台 (Active Platforms - 18大平台：7 個已驗證 VERIFIED + 11 個實驗性 BETA)
   // ==========================================
   {
     id: 'youtube',
@@ -64,15 +78,19 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     accessType: 'FREE',
     domains: ['bilibili.com'],
     whitelistPatterns: [
-      /^https:\/\/(www\.)?bilibili\.com\/(video\/[a-zA-Z0-9]+|list\/.+\?.*bvid=BV[a-zA-Z0-9]+)/,
-      /^https:\/\/(www\.)?bilibili\.com\/bangumi\/play\/(ep|ss)[0-9]+/
+      /^https:\/\/(www\.)?bilibili\.com\/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?\/)?(video\/[a-zA-Z0-9]+|list\/.+\?.*bvid=(?:BV[a-zA-Z0-9]+|av[0-9]+))/i,
+      /^https:\/\/(www\.)?bilibili\.com\/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?\/)?bangumi\/play\/(ep|ss)[0-9]+/i
     ],
     matchUrl: (url) => {
-      const p = url.pathname.toLowerCase();
+      const normalizedPath = url.pathname
+        .toLowerCase()
+        .replace(/^\/[a-z]{2}(?:-[a-z]{2,4})?(?=\/)/, '');
+      const bvid = url.searchParams.get('bvid');
+      const hasValidBvid = Boolean(bvid && /^(BV[a-zA-Z0-9]+|av[0-9]+)$/i.test(bvid));
       return (
-        p.includes('/video/') ||
-        p.includes('/bangumi/play/') ||
-        (p.startsWith('/list/') && url.searchParams.has('bvid'))
+        normalizedPath.startsWith('/video/') ||
+        normalizedPath.startsWith('/bangumi/play/') ||
+        (normalizedPath.startsWith('/list/') && hasValidBvid)
       );
     }
   },
@@ -80,7 +98,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     id: 'niconico',
     name: 'Niconico',
     enabled: true,
-    supportTier: 'BETA',
+    supportTier: 'VERIFIED',
     accessType: 'FREE',
     domains: ['nicovideo.jp'],
     whitelistPatterns: [/^https:\/\/(www\.|sp\.)?nicovideo\.jp\/watch\/[a-zA-Z0-9]+/],
@@ -93,7 +111,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     supportTier: 'VERIFIED',
     accessType: 'PAID',
     domains: ['netflix.com'],
-    whitelistPatterns: [/^https:\/\/(www\.)?netflix\.com\/watch\/[0-9]+/],
+    whitelistPatterns: [/^https:\/\/(www\.)?netflix\.com\/(?:[a-zA-Z]{2}(?:-[a-zA-Z0-9]{2,4})?\/)?watch\/[0-9]+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
   },
   {
@@ -130,29 +148,14 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     accessType: 'FREE',
     domains: ['twitch.tv'],
     whitelistPatterns: [
-      /^https:\/\/(www\.)?twitch\.tv\/(videos\/[0-9]+|[a-zA-Z0-9_]{3,25}(\/clip\/[a-zA-Z0-9_-]+|\/)?)/,
+      /^https:\/\/(www\.)?twitch\.tv\/(videos\/[0-9]+|(?!(?:directory|p|settings|search|videos|downloads|wallet|subscriptions|inventory|drops|moderator)(?:\/|[?#]|$))[a-zA-Z0-9_]{3,25}(\/clip\/[a-zA-Z0-9_-]+\/?|\/)?(?:[?#].*)?$)/,
       /^https:\/\/clips\.twitch\.tv\/[a-zA-Z0-9_-]+/
     ],
     matchUrl: (url) => {
       if (url.hostname.toLowerCase().includes('clips.twitch.tv')) return url.pathname.length > 1;
       if (url.pathname.includes('/videos/') || url.pathname.includes('/clip/')) return true;
       const ch = url.pathname.slice(1).split('/')[0];
-      return Boolean(
-        ch &&
-          ![
-            'directory',
-            'p',
-            'settings',
-            'search',
-            'videos',
-            'downloads',
-            'wallet',
-            'subscriptions',
-            'inventory',
-            'drops',
-            'moderator'
-          ].includes(ch.toLowerCase())
-      );
+      return Boolean(ch && !TWITCH_EXCLUDED_PATHS.includes(ch.toLowerCase()));
     }
   },
   {
@@ -163,10 +166,9 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     accessType: 'PAID',
     domains: ['disneyplus.com'],
     whitelistPatterns: [
-      /^https:\/\/(www\.)?disneyplus\.com\/([a-zA-Z]{2}(-[a-zA-Z]{2,4})?\/)?(video|play|series)\/[a-zA-Z0-9_\/-]+/
+      /^https:\/\/(www\.)?disneyplus\.com\/([a-zA-Z]{2}(-[a-zA-Z0-9]{2,4})?\/)?(video|play)\/[a-zA-Z0-9_\/-]+/
     ],
-    matchUrl: (url) =>
-      url.pathname.includes('/video/') || url.pathname.includes('/play/') || url.pathname.includes('/series/')
+    matchUrl: (url) => url.pathname.includes('/video/') || url.pathname.includes('/play/')
   },
   {
     id: 'prime',
@@ -176,13 +178,13 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     accessType: 'PAID',
     domains: ['primevideo.com', 'amazon.com'],
     whitelistPatterns: [
-      /^https:\/\/(www\.)?primevideo\.com\/(([a-zA-Z0-9_-]+\/)*detail\/[a-zA-Z0-9._-]+|watch\?.*gti=[a-zA-Z0-9._-]+)/,
-      /^https:\/\/(www\.)?amazon\.com\/gp\/video\/detail\/[a-zA-Z0-9._-]+/
+      /^https:\/\/(www\.)?primevideo\.com\/([a-zA-Z0-9_-]+\/)*(detail\/[a-zA-Z0-9._-]+|watch\?.*gti=[a-zA-Z0-9._-]+)/,
+      /^https:\/\/(www\.)?amazon\.com\/gp\/video\/(detail\/[a-zA-Z0-9._-]+|watch\?.*gti=[a-zA-Z0-9._-]+)/
     ],
     matchUrl: (url) =>
       url.pathname.includes('/detail/') ||
       url.pathname.includes('/gp/video/detail/') ||
-      (url.pathname.includes('/watch') && url.searchParams.has('gti'))
+      ((url.pathname.includes('/watch') || url.pathname.includes('/gp/video/watch')) && url.searchParams.has('gti'))
   },
   {
     id: 'myvideo',
@@ -211,7 +213,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     supportTier: 'BETA',
     accessType: 'PAID',
     domains: ['kktv.me'],
-    whitelistPatterns: [/^https:\/\/(www\.)?kktv\.me\/([a-zA-Z-]+\/)?play\/[a-zA-Z0-9]+/],
+    whitelistPatterns: [/^https:\/\/(www\.)?kktv\.me\/([a-zA-Z-]+\/)?play\/[a-zA-Z0-9_-]+/],
     matchUrl: (url) => url.pathname.includes('/play/')
   },
   {
@@ -221,7 +223,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     supportTier: 'BETA',
     accessType: 'PAID',
     domains: ['crunchyroll.com'],
-    whitelistPatterns: [/^https:\/\/(www\.)?crunchyroll\.com\/([a-zA-Z]{2}(-[a-zA-Z]{2,4})?\/)?watch\/[a-zA-Z0-9]+/],
+    whitelistPatterns: [/^https:\/\/(www\.)?crunchyroll\.com\/([a-zA-Z]{2}(-[a-zA-Z0-9]{2,4})?\/)?watch\/[a-zA-Z0-9]+/],
     matchUrl: (url) => url.pathname.includes('/watch/')
   },
   {
@@ -245,8 +247,8 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     accessType: 'PAID',
     domains: ['max.com', 'hbomax.com'],
     whitelistPatterns: [
-      /^https:\/\/(www\.|play\.)?max\.com\/.*(video\/watch|player|watch)\/[a-zA-Z0-9_-]+/,
-      /^https:\/\/(www\.|play\.)?hbomax\.com\/.*(video\/watch|player|watch)\/[a-zA-Z0-9_-]+/
+      /^https:\/\/(www\.|play\.)?max\.com\/.*(video\/watch|player|watch)\/[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)?/,
+      /^https:\/\/(www\.|play\.)?hbomax\.com\/.*(video\/watch|player|watch)\/[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)?/
     ],
     matchUrl: (url) =>
       url.pathname.includes('/video/watch') || url.pathname.includes('/player/') || url.pathname.includes('/watch/')
@@ -259,7 +261,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     accessType: 'PAID',
     domains: ['iq.com', 'iqiyi.com'],
     whitelistPatterns: [
-      /^https:\/\/(www\.)?iq\.com\/([a-zA-Z_-]+\/)?play\/[a-zA-Z0-9_-]+/,
+      /^https:\/\/(www\.)?iq\.com\/([a-zA-Z0-9_-]+\/)?play\/[a-zA-Z0-9._~%-]+(?:\/)?(?:[?#].*)?$/,
       /^https:\/\/(www\.)?iqiyi\.com\/[va]_[a-zA-Z0-9]+\.html/
     ],
     matchUrl: (url) => {
@@ -414,13 +416,14 @@ export function getPlatformByDomain(rawUrl?: string): PlatformDefinition | null 
 export function getPlatformByUrl(rawUrl?: string): PlatformDefinition | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   try {
-    const url = new URL(rawUrl.trim());
+    const trimmed = rawUrl.trim();
+    const url = new URL(trimmed);
     if (url.protocol !== 'https:') return null;
     const host = url.hostname.toLowerCase();
     for (const p of PLATFORM_REGISTRY) {
       if (p.domains.some((d) => host === d || host.endsWith('.' + d))) {
         if (p.strictSubdomains && !p.strictSubdomains.includes(host)) continue;
-        if (p.matchUrl(url)) {
+        if (p.matchUrl(url) && p.whitelistPatterns.some((regex) => regex.test(url.href))) {
           return p;
         }
       }
@@ -592,8 +595,9 @@ export function getBetaPlatforms(): PlatformDefinition[] {
 export function isUrlAllowed(rawUrl: string, allowCandidates = false): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   const targetUrl = rawUrl.trim();
+  let parsed: URL;
   try {
-    const parsed = new URL(targetUrl);
+    parsed = new URL(targetUrl);
     if (parsed.protocol !== 'https:' || isPrivateOrInternalHost(parsed.hostname)) {
       return false;
     }
@@ -612,7 +616,7 @@ export function isUrlAllowed(rawUrl: string, allowCandidates = false): boolean {
   const matched = getPlatformByUrl(targetUrl);
   if (!matched || !matched.enabled) return false;
 
-  return HOST_WHITELIST.some((regex) => regex.test(targetUrl)) || matched.matchUrl(new URL(targetUrl));
+  return matched.whitelistPatterns.some((regex) => regex.test(parsed.href)) && matched.matchUrl(parsed);
 }
 
 /**

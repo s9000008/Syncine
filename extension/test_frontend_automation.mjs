@@ -47,11 +47,11 @@ import { execSync } from 'child_process';
 const protoModulePath = path.join(__dirname, 'dist_test/protocol.mjs');
 fs.mkdirSync(path.join(__dirname, 'dist_test'), { recursive: true });
 execSync(`npx esbuild "${path.join(__dirname, 'src/types/protocol.ts')}" --bundle --format=esm --outfile="${protoModulePath}"`, { stdio: 'pipe' });
-const { getVideoIdentifier, getCanonicalVideoUrl, isSameVideoOrWebsite } = await import(`file://${protoModulePath.replace(/\\/g, '/')}`);
+const { getVideoIdentifier, getCanonicalVideoUrl, isSameVideoOrWebsite, isNonVideoBrowsePage } = await import(`file://${protoModulePath.replace(/\\/g, '/')}`);
 
 const platformsModulePath = path.join(__dirname, 'dist_test/platforms.mjs');
 execSync(`npx esbuild "${path.join(__dirname, 'src/platforms.ts')}" --bundle --format=esm --outfile="${platformsModulePath}"`, { stdio: 'pipe' });
-const { isPlatformActive, isPlatformPermitted, getPlatformByUrl, getActivePlatforms, isUrlAllowed } = await import(`file://${platformsModulePath.replace(/\\/g, '/')}`);
+const { PLATFORM_REGISTRY, isPlatformActive, isPlatformPermitted, getPlatformByUrl, getActivePlatforms, isUrlAllowed } = await import(`file://${platformsModulePath.replace(/\\/g, '/')}`);
 
 // ----------------------------------------------------
 // 測試套件 0: 權限名單與支援名單解耦 (Permission Decoupling) 測試
@@ -700,7 +700,12 @@ assert(contentSrc.includes('popstate') && contentSrc.includes('hashchange'), 'Co
 
 // 2. 選擇器涵蓋率驗證
 assert(contentSrc.includes('.ytp-next-button'), '涵蓋 YouTube 下一部按鈕 (.ytp-next-button)');
-assert(contentSrc.includes('.bpx-player-ctrl-btn-next') || contentSrc.includes('.squirtle-video-next'), '涵蓋 Bilibili 下一集按鈕');
+assert(
+  contentSrc.includes('.bpx-player-ctrl-next') &&
+    contentSrc.includes('.bpx-player-ctrl-prev') &&
+    contentSrc.includes('.bpx-player-ctrl-eplist li'),
+  '涵蓋 Bilibili 播放器下一集/上一集與內建選集按鈕 (.bpx-player-ctrl-next / -prev / -eplist li)'
+);
 assert(contentSrc.includes('[data-uia="control-next"]') || contentSrc.includes('[data-uia*="next-episode"]'), '涵蓋 Netflix 下一集按鈕');
 assert(contentSrc.includes('ytd-playlist-panel-renderer'), '涵蓋 YouTube 播放清單面板');
 assert(contentSrc.includes('#multi_page') || contentSrc.includes('.ep-list-wrapper'), '涵蓋 Bilibili 分P與番劇選集清單');
@@ -966,7 +971,7 @@ const ACTIVE_18_MATRIX = [
   { id: 'youtube', name: 'YouTube', raw: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&ab_channel=Rick', expectedCanon: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
   { id: 'bilibili', name: 'Bilibili', raw: 'https://www.bilibili.com/list/watchlater?bvid=BV1xx411c7mD&p=2&spm_id_from=333', expectedCanon: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2' },
   { id: 'niconico', name: 'Niconico', raw: 'https://sp.nicovideo.jp/watch/sm9?ref=top', expectedCanon: 'https://www.nicovideo.jp/watch/sm9' },
-  { id: 'catchplay', name: 'CATCHPLAY+', raw: 'https://www.catchplay.com/tw/watch/ed8c3d70-1234?utm_source=line', expectedCanon: 'https://www.catchplay.com/watch/ed8c3d70-1234' },
+  { id: 'catchplay', name: 'CATCHPLAY+', raw: 'https://www.catchplay.com/tw/watch/ed8c3d70-1234?utm_source=line', expectedCanon: 'https://www.catchplay.com/tw/watch/ed8c3d70-1234' },
   { id: 'netflix', name: 'Netflix', raw: 'https://www.netflix.com/watch/80057281?trackId=13752289&tctx=0%2C0', expectedCanon: 'https://www.netflix.com/watch/80057281' },
   { id: 'vimeo', name: 'Vimeo', raw: 'https://vimeo.com/showcase/9999999/video/76979871', expectedCanon: 'https://vimeo.com/76979871' },
   { id: 'gamer', name: '巴哈姆特動畫瘋', raw: 'https://ani.gamer.com.tw/animeVideo.php?sn=38210&ad=1', expectedCanon: 'https://ani.gamer.com.tw/animeVideo.php?sn=38210' },
@@ -1522,8 +1527,8 @@ try {
   assert(
     permForwarded.length === 0 &&
       offscreenSrc.includes('this.allowGuestControl = false;') &&
-      /manager\s*\.createRoom\(payload\.userId,\s*0,\s*Boolean\(payload\?\.allowGuestControl\)\)/.test(offscreenSrc) &&
-      bgSrc.includes('payload: { allowGuestControl: defaultAllowGuestControl }'),
+      /manager\s*\.createRoom\(payload\.userId,\s*0,\s*Boolean\(payload\?\.allowGuestControl\)/.test(offscreenSrc) &&
+      bgSrc.includes('payload: { allowGuestControl: params.allowGuestControl }'),
     'FIX-02 執行期實測: P2P 關房後以 allowGuestControl=false 重建新房，確實攔截未授權觀眾操作且 Background/Offscreen 雙向同步權限'
   );
 } finally {
@@ -1540,13 +1545,33 @@ const { PLATFORM_ADAPTERS } = await import(`file://${adaptersModulePath.replace(
 const bilibiliAdapter = PLATFORM_ADAPTERS.find((a) => a.id === 'bilibili');
 assert(Boolean(bilibiliAdapter), 'FIX-03: 成功載入 Bilibili Platform Adapter 實例');
 
+const makeExactSelectorTarget = (exactToken) => ({
+  closest: (selector) =>
+    selector
+      .split(',')
+      .map((s) => s.trim())
+      .includes(exactToken)
+      ? {}
+      : null
+});
 assert(
-  matchPlaylistClickForHostname('www.bilibili.com', makeTargetWithClass(['.video-pod__item'])).matched === true &&
-    matchPlaylistClickForHostname('www.bilibili.com', makeTargetWithClass(['.pod-item'])).matched === true &&
-    matchPlaylistClickForHostname('www.bilibili.com', makeTargetWithClass(['.video-sections-item'])).matched === true &&
-    matchPlaylistClickForHostname('www.youtube.com', makeTargetWithClass(['.video-pod__item'])).matched === false &&
-    matchPlaylistClickForHostname('example.com', makeTargetWithClass(['.video-pod__item'])).matched === false,
-  'FIX-03 執行期實測: Bilibili 新版 .video-pod__item / .pod-item / .video-sections-item 點擊僅於 bilibili.com 觸發，絕不跨站誤觸'
+  matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.video-pod__item')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.pod-item')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.video-sections-item')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.bpx-player-ctrl-next')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.bpx-player-ctrl-prev')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.bpx-player-ctrl-eplist-multi-menu-item')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.bpx-player-ctrl-eplist-flat-item')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.bpx-player-ctrl-eplist li')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('a[href*="/bangumi/play/ep"]')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.action-list-item')).matched === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.bpx-player-ctrl-eplist')).matched === false &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.rec-list .video-page-card-small')).ignored === true &&
+    matchPlaylistClickForHostname('www.bilibili.com', makeExactSelectorTarget('.next-play .video-page-card-small')).ignored === true &&
+    matchPlaylistClickForHostname('www.youtube.com', makeExactSelectorTarget('.video-pod__item')).matched === false &&
+    matchPlaylistClickForHostname('www.youtube.com', makeExactSelectorTarget('.bpx-player-ctrl-next')).matched === false &&
+    matchPlaylistClickForHostname('example.com', makeExactSelectorTarget('.video-pod__item')).matched === false,
+  'FIX-03 / Bilibili 實測: 播放器下一集/上一集 (.bpx-player-ctrl-next/-prev)、內建選集項目 (eplist li) 與清單項目精準命中，外層展開鈕與右側推薦卡絕不誤觸'
 );
 
 const prevDoc = globalThis.document;
@@ -1556,22 +1581,80 @@ try {
     querySelector: (sel) => (mockMatchedSelector && sel.includes(mockMatchedSelector) ? {} : null)
   };
   assert(
-    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1SingleVideo', search: '' }) === false,
-    'FIX-03 條件化守衛實測: Bilibili 獨立單部影片且無選集 DOM 容器時，isPlaylistSupported 嚴格回傳 false'
+    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1SingleVideo', search: '' }) === false &&
+      bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1SingleVideo', search: '?timestamp=10&vd_source=abc' }) === false,
+    'FIX-03 條件化守衛實測: Bilibili 獨立單部影片且無選集 DOM 容器（含 ?timestamp=10 干擾參數）時，isPlaylistSupported 嚴格回傳 false'
   );
+  mockMatchedSelector = '.bpx-player-ctrl-next';
+  assert(
+    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1SingleVideo', search: '' }) === false,
+    'FIX-03 保守單片守衛實測: 僅存在 .bpx-player-ctrl-next 而無選集容器時，不將單部影片誤判為支援自動連播'
+  );
+  mockMatchedSelector = '';
   assert(
     bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1BdsR6SEfW', search: '?p=12' }) === true &&
+      bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1zDWKeiETo/', search: '?P=2' }) === true &&
       bilibiliAdapter.isPlaylistSupported({ pathname: '/list/watchlater', search: '' }) === true &&
+      bilibiliAdapter.isPlaylistSupported({ pathname: '/zh-Hant/list/500001653', search: '?bvid=BV1zDWKeiETo' }) === true &&
       bilibiliAdapter.isPlaylistSupported({ pathname: '/bangumi/play/ep12345', search: '' }) === true,
-    'FIX-03 執行期實測: Bilibili 多分 P (?p=)、播放清單 (/list/) 與番劇 (/bangumi/play/) 路由皆正確識別支援連播'
+    'FIX-03 執行期實測: Bilibili 多分 P (?p=/?P=)、播放清單 (/list/ 與 /zh-Hant/list/) 與番劇 (/bangumi/play/) 路由皆正確識別支援連播'
   );
   mockMatchedSelector = '.video-pod';
   assert(
     bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1BdsR6SEfW', search: '' }) === true,
     'FIX-03 執行期實測: Bilibili 首頁無 ?p= 但存在新版 .video-pod 容器時，正確識別支援連播'
   );
+  mockMatchedSelector = '.bpx-player-ctrl-eplist';
+  assert(
+    bilibiliAdapter.isPlaylistSupported({ pathname: '/video/BV1zDWKeiETo/', search: '' }) === true,
+    'FIX-03 執行期實測: Bilibili 存在播放器內建選集 .bpx-player-ctrl-eplist 容器時，正確識別支援連播'
+  );
 } finally {
   globalThis.document = prevDoc;
+}
+
+// Bilibili BV1zDWKeiETo 實網 URL、語系前綴 (/zh-Hant/ & /zh-Hans/) 與狀態機生命週期回歸驗證
+{
+  const biliBefore = 'https://www.bilibili.com/video/BV1zDWKeiETo/?spm_id_from=333.337.search-card.all.click&vd_source=bf1f23f418a769d74090b4f3a8cb96f7';
+  const biliAfterP2 = 'https://www.bilibili.com/video/BV1zDWKeiETo/?spm_id_from=333.788.player.switch&vd_source=bf1f23f418a769d74090b4f3a8cb96f7&p=2';
+  const biliZhHantP2 = 'https://www.bilibili.com/zh-Hant/video/BV1zDWKeiETo/?spm_id_from=333.788.player.switch&p=02';
+  const biliZhHansListP3 = 'https://www.bilibili.com/zh-Hans/list/500001653?bvid=BV1zDWKeiETo&P=3';
+  const biliZhHantBangumi = 'https://www.bilibili.com/zh-Hant/bangumi/play/ep12345?from=search';
+  const biliBadList = 'https://www.bilibili.com/zh-Hant/list/500001653?bvid=not_a_valid_id';
+
+  assert(
+    isUrlAllowed(biliBefore) &&
+      isUrlAllowed(biliAfterP2) &&
+      isUrlAllowed(biliZhHantP2) &&
+      isUrlAllowed(biliZhHansListP3) &&
+      isUrlAllowed(biliZhHantBangumi) &&
+      !isUrlAllowed(biliBadList),
+    'Bilibili 回歸實測: 無前綴、/zh-Hant/ 與 /zh-Hans/ 影片/清單/番劇均通過白名單，非法 bvid 清單網址正確拒認'
+  );
+  assert(
+    getVideoIdentifier(biliBefore) === 'bili:BV1zDWKeiETo' &&
+      getVideoIdentifier(biliAfterP2) === 'bili:BV1zDWKeiETo?p=2' &&
+      getVideoIdentifier(biliZhHantP2) === 'bili:BV1zDWKeiETo?p=2' &&
+      getVideoIdentifier(biliZhHansListP3) === 'bili:BV1zDWKeiETo?p=3' &&
+      getVideoIdentifier(biliZhHantBangumi) === 'bili:ep12345' &&
+      getCanonicalVideoUrl(biliAfterP2) === 'https://www.bilibili.com/video/BV1zDWKeiETo?p=2' &&
+      getCanonicalVideoUrl(biliZhHantP2) === 'https://www.bilibili.com/video/BV1zDWKeiETo?p=2' &&
+      getCanonicalVideoUrl(biliZhHansListP3) === 'https://www.bilibili.com/video/BV1zDWKeiETo?p=3' &&
+      getCanonicalVideoUrl(biliZhHantBangumi) === 'https://www.bilibili.com/bangumi/play/ep12345' &&
+      !isSameVideoOrWebsite(biliBefore, biliAfterP2) &&
+      isSameVideoOrWebsite(biliAfterP2, biliZhHantP2),
+    'Bilibili 回歸實測: BV1zDWKeiETo 分 P 切換 (?p=2 / ?p=02 / ?P=3) 與跨語系前綴皆精準規整為同構識別碼與標準網址'
+  );
+
+  const syncEngineSrc = fs.readFileSync(path.join(__dirname, 'src/content/syncEngine.ts'), 'utf8');
+  const bgIndexSrc = fs.readFileSync(path.join(__dirname, 'src/background/index.ts'), 'utf8');
+  assert(
+    syncEngineSrc.includes("else if (lastAutoRedirectedUrl === cleanTarget)") &&
+      syncEngineSrc.includes("!isSameVideoOrWebsite(payload.currentUrl, lastAutoRedirectedUrl)") &&
+      syncEngineSrc.includes("schedulePostUrlChangeReconcile();") &&
+      bgIndexSrc.includes("typeof sender.frameId === 'number' && sender.frameId !== 0"),
+    'Bilibili/通用狀態機回歸實測: lastAutoRedirectedUrl 失敗回滾與目標切換重置、Watchdog 800ms 收斂及跨 Frame 意圖守衛皆已就位'
+  );
 }
 
 assert(
@@ -1650,7 +1733,7 @@ assert(
     );
     assert(
       offscreenSrc.includes('allowGuestControl: Boolean(data.allowGuestControl)') &&
-        bgSrc.includes("typeof payload?.allowGuestControl === 'boolean'"),
+        bgSrc.includes("typeof payload.allowGuestControl === 'boolean'"),
       'FIX-A: Offscreen 觀眾端與 Background BG_P2P_GUEST_APPROVED 完整銜接初始觀眾控制權限'
     );
   } finally {
@@ -1677,10 +1760,10 @@ assert(
 
 // FIX-D 執行期實測：巴哈姆特動畫瘋 Edge 追蹤防護廣告報錯殘留 vjs-ad-playing 時不誤判封鎖正片同步
 {
-  const bahamutAdapter = PLATFORM_ADAPTERS.find((a) => a.id === 'bahamut');
+  const bahamutAdapter = PLATFORM_ADAPTERS.find((a) => a.id === 'gamer');
   assert(
     Boolean(bahamutAdapter) && bahamutAdapter.enablePlayCaptureLock === true,
-    'FIX-D: bahamutAdapter 已啟用 enablePlayCaptureLock 確保正片切換即時鎖定'
+    'FIX-D: bahamutAdapter (id=gamer) 已啟用 enablePlayCaptureLock 確保正片切換即時鎖定'
   );
 
   const prevDocFixD = globalThis.document;
@@ -2170,8 +2253,8 @@ console.log('\n--- 測試套件 18: BS-10 ~ BS-12 客戶端 30 分鐘閒置關�
       socketClientSrc.includes("reason === 'io server disconnect'") &&
       socketClientSrc.includes('LEAVE_FLUSH_DELAY_MS') &&
       socketClientSrc.includes('auth: { version: clientVersion }') &&
-      socketClientSrc.includes('getVideoIdentifier(currentRoomState.currentUrl) !== getVideoIdentifier(checked.videoUrl)'),
-    'BS-10 / BS-11 / BS-12: socketClient 具備終止錯誤停連、io server disconnect 防迴圈、LEAVE_ROOM flush、版本號握手與中繼 currentUrl 校準'
+      bgSrc.includes('getVideoIdentifier(currentRoomState.currentUrl) !== getVideoIdentifier(checked.videoUrl)'),
+    'BS-10 / BS-11 / BS-12 / BS-13: socketClient 與 RoomCoordinator 具備終止錯誤停連、io server disconnect 防迴圈、LEAVE_ROOM flush、版本號握手與統一 currentUrl 校準'
   );
   assert(
     keepAliveSrc.includes('isAlreadyReconnecting') &&
@@ -2185,6 +2268,672 @@ console.log('\n--- 測試套件 18: BS-10 ~ BS-12 客戶端 30 分鐘閒置關�
       contentSrc.includes("isReconnectingPull ? 'HEARTBEAT'"),
     'BS-10: syncEngine 具備 readyState>=1 拉取守衛、房主單一目標分頁鎖定與斷線回魂改以 HEARTBEAT 容差對齊'
   );
+}
+
+// ----------------------------------------------------
+// 測試套件 19: 第一批 Bug 修復、IRoomTransport/RoomCoordinator 解耦、MPA/ShadowDOM/Crunchyroll 與三大 BETA 平台專項實測
+// ----------------------------------------------------
+console.log('\n--- 測試套件 19: 網址/白名單修復、傳輸層解耦、MPA/ShadowDOM/跨Frame 與 Niconico/Disney+/Prime Video 強化實測 ---');
+{
+  // 1. 第一批 5 大網址 Bug + Twitch 系統路徑 + HOST_WHITELIST 短路封鎖 + ID 一致性
+  assert(
+    getCanonicalVideoUrl('https://video.friday.tw/detail/12345') === 'https://video.friday.tw/detail/12345' &&
+      getCanonicalVideoUrl('https://video.friday.tw/detail/12345?episode=3&ref=x') === 'https://video.friday.tw/detail/12345?episode=3',
+    '[Fix-1] friDay /detail/12345 正確保留為 /detail/12345，杜絕 /detail/detail/12345 404'
+  );
+  assert(
+    getCanonicalVideoUrl('https://play.max.com/video/watch/uuid-1111/uuid-2222?trackId=9') ===
+      'https://play.max.com/video/watch/uuid-1111/uuid-2222' &&
+      getCanonicalVideoUrl('https://play.hbomax.com/video/watch/uuid-1111/uuid-2222') ===
+        'https://play.hbomax.com/video/watch/uuid-1111/uuid-2222' &&
+      getVideoIdentifier('https://play.max.com/video/watch/uuid-1111/uuid-2222') === 'max:uuid-1111/uuid-2222',
+    '[Fix-1] Max 保留雙段 UUID 且不將 hbomax.com 強轉為 play.max.com'
+  );
+  assert(
+    getCanonicalVideoUrl('https://www.iqiyi.com/a_19rrk3abc.html?src=1') === 'https://www.iqiyi.com/a_19rrk3abc.html' &&
+      getVideoIdentifier('https://www.iqiyi.com/a_19rrk3abc.html') === 'iqiyi:a_19rrk3abc' &&
+      getVideoIdentifier('https://www.iqiyi.com/v_19rrk3abc.html') === 'iqiyi:19rrk3abc',
+    '[Fix-1] iQIYI 保留 a_ 專輯前綴絕不誤改 v_，且與 v_ 識別碼區隔'
+  );
+  assert(
+    getCanonicalVideoUrl('https://www.catchplay.com/tw/watch/ed8c3d70-1234?utm_source=line') ===
+      'https://www.catchplay.com/tw/watch/ed8c3d70-1234' &&
+      getCanonicalVideoUrl('https://www.catchplay.com/id/video/abc-99?episode=2') ===
+        'https://www.catchplay.com/id/video/abc-99?ep=2',
+    '[Fix-1] CATCHPLAY+ 保留 /tw/、/id/ 區域路徑前綴與 ?ep= 參數'
+  );
+  assert(
+    getVideoIdentifier('https://www.kktv.me/play/01000-123_ep2') === 'kktv:01000-123_ep2' &&
+      getCanonicalVideoUrl('https://www.kktv.me/play/01000-123_ep2?from=app') === 'https://www.kktv.me/play/01000-123_ep2' &&
+      isUrlAllowed('https://www.kktv.me/play/01000-123_ep2') === true,
+    '[Fix-1] KKTV 支援含 - 與 _ 劇集 ID，不靜默截斷'
+  );
+  for (const sysPath of ['downloads', 'wallet', 'subscriptions', 'inventory', 'drops', 'moderator']) {
+    const url = `https://www.twitch.tv/${sysPath}`;
+    assert(
+      isUrlAllowed(url) === false && isNonVideoBrowsePage(url) === true,
+      `[Fix-1] Twitch 系統頁 /${sysPath} 被白名單與瀏覽頁偵測嚴格排除`
+    );
+  }
+  assert(
+    isUrlAllowed('https://music.youtube.com/watch?v=dQw4w9WgXcQ') === false &&
+      isPlatformActive('https://music.youtube.com/watch?v=dQw4w9WgXcQ') === false &&
+      isUrlAllowed('https://m.bilibili.com/video/BV1xx411c7mD') === false &&
+      isPlatformActive('https://m.bilibili.com/video/BV1xx411c7mD') === false &&
+      isNonVideoBrowsePage('https://www.hulu.com/') === true &&
+      isNonVideoBrowsePage('https://anime1.me/') === true,
+    '[Fix-1] 修正 shared/platforms.ts HOST_WHITELIST 短路漏洞，嚴格攔截未授權子網域並識別候選/高風險首頁'
+  );
+
+  // 2. Platform ID 統一性驗證 (Eliminate gamer/bahamut, disney/disneyplus, prime/primevideo drift)
+  const registryIds = new Set(PLATFORM_REGISTRY.map((p) => p.id));
+  const driftedAdapters = PLATFORM_ADAPTERS.filter((a) => a.id !== 'anime1' && !registryIds.has(a.id)).map((a) => a.id);
+  assert(
+    driftedAdapters.length === 0 &&
+      PLATFORM_ADAPTERS.some((a) => a.id === 'gamer') &&
+      PLATFORM_ADAPTERS.some((a) => a.id === 'disney') &&
+      PLATFORM_ADAPTERS.some((a) => a.id === 'prime'),
+    `[Fix-1] 全平台 Adapter ID 與 PLATFORM_REGISTRY 100% 一致 (零漂移: ${driftedAdapters.join(',') || 'none'})`
+  );
+
+  // 3. IRoomTransport + RoomCoordinator 解耦實測 (切模式清理、核准單播 targetGuestSocketId、REDIRECT_ROOM 通知 Popup、P2P 清房關 Offscreen)
+  const coordinatorModulePath = path.join(__dirname, 'dist_test/roomCoordinator.mjs');
+  execSync(
+    `npx esbuild "${path.join(__dirname, 'src/background/modules/roomCoordinator.ts')}" --bundle --format=esm --define:import.meta.env="{}" --outfile="${coordinatorModulePath}"`,
+    { stdio: 'pipe' }
+  );
+  const { RoomCoordinator } = await import(`file://${coordinatorModulePath.replace(/\\/g, '/')}`);
+
+  const tabMsgs = [];
+  const runtimeMsgs = [];
+  const prevChromeCoord = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: {
+      sendMessage: (msg) => {
+        runtimeMsgs.push(msg);
+        return Promise.resolve();
+      }
+    },
+    tabs: {
+      query: (_q, cb) => cb([{ id: 101, active: true, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }]),
+      sendMessage: (tabId, msg) => {
+        tabMsgs.push({ tabId, msg });
+        return Promise.resolve();
+      },
+      update: (_id, _info, cb) => cb && cb({ id: 101 })
+    },
+    alarms: {
+      get: (_n, cb) => cb && cb(null),
+      create: () => {},
+      clear: () => Promise.resolve(true)
+    },
+    action: {
+      setBadgeText: () => {},
+      setBadgeBackgroundColor: () => {}
+    },
+    storage: {
+      session: { set: () => Promise.resolve(), remove: () => Promise.resolve(), get: (_k, cb) => cb && cb({}) },
+      local: { set: () => {}, remove: () => {}, get: (_k, cb) => cb && cb({}) }
+    }
+  };
+
+  try {
+    let relayCbs = null;
+    let p2pCbs = null;
+    let relayDisconnected = 0;
+    let p2pDisconnected = 0;
+    let p2pApprovedReq = '';
+    const sentRedirects = [];
+
+    const mockRelay = {
+      kind: 'RELAY',
+      capabilities: { requiresJoinApproval: false, supportsReconnection: true, supportsHostTransfer: true },
+      bindEvents: (cbs) => { relayCbs = cbs; },
+      createRoom: async () => ({ success: true, roomId: 'REL001', allowGuestControl: false, mode: 'DEFAULT', resumeToken: 'tok1' }),
+      joinRoom: async () => ({ success: true, roomId: 'REL002', isHost: false, allowGuestControl: false, mode: 'DEFAULT' }),
+      sendSyncState: () => {},
+      sendRedirectRoom: (_id, url) => sentRedirects.push({ kind: 'RELAY', url }),
+      sendTogglePermission: () => {},
+      sendRequestInitSync: () => {},
+      disconnect: async () => { relayDisconnected++; },
+      checkHealth: async () => ({ healthy: true })
+    };
+    const mockP2P = {
+      kind: 'P2P',
+      capabilities: { requiresJoinApproval: true, supportsReconnection: false, supportsHostTransfer: false },
+      bindEvents: (cbs) => { p2pCbs = cbs; },
+      createRoom: async () => ({ success: true, roomId: 'P2P001', allowGuestControl: false, mode: 'P2P', p2pStatus: 'CONNECTED' }),
+      joinRoom: async () => ({ success: true, roomId: 'P2P002', isHost: false, allowGuestControl: false, mode: 'P2P', p2pStatus: 'CONNECTING', guestAwaitingApproval: true }),
+      sendSyncState: () => {},
+      sendRedirectRoom: (_id, url) => sentRedirects.push({ kind: 'P2P', url }),
+      sendTogglePermission: () => {},
+      sendRequestInitSync: () => {},
+      approveJoinRequest: async (reqId) => { p2pApprovedReq = reqId; },
+      rejectJoinRequest: async () => {},
+      disconnect: async () => { p2pDisconnected++; },
+      checkHealth: async () => ({ healthy: false, shouldTeardown: true })
+    };
+
+    const coord = new RoomCoordinator(mockRelay, mockP2P);
+
+    // 3.1 建立 Relay 房 -> 應主動清理對向 P2P 傳輸層
+    await coord.createRoom({ mode: 'DEFAULT', currentUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+    assert(p2pDisconnected === 1, '[BS-13 實測] 建立中繼房間前自動清理對向 P2P 傳輸層');
+
+    // 3.2 切換建立 P2P 房 -> 應主動清理對向 Relay 傳輸層
+    await coord.createRoom({ mode: 'P2P', currentUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+    assert(relayDisconnected === 1, '[BS-13 實測] 切換至 P2P 建房前自動清理對向中繼 Socket 連線');
+
+    // 3.3 房主執行 redirectRoom -> 必須通知 Popup (CS_ROOM_STATE_CHANGED via chrome.runtime.sendMessage)
+    runtimeMsgs.length = 0;
+    const redirRes = coord.redirectRoom('https://www.youtube.com/watch?v=oHg5SJYRHA0');
+    assert(
+      redirRes.success === true &&
+        sentRedirects.some((r) => r.kind === 'P2P' && r.url === 'https://www.youtube.com/watch?v=oHg5SJYRHA0') &&
+        runtimeMsgs.some((m) => m?.type === 'CS_ROOM_STATE_CHANGED' && m?.payload?.currentUrl === 'https://www.youtube.com/watch?v=oHg5SJYRHA0'),
+      '[BS-13 實測] 房主 BG_REDIRECT_ROOM 透過 broadcastRoomState 同步更新 Popup 並由活躍傳輸層送出'
+    );
+
+    // 3.4 房主核准入房 -> CS_REQUEST_CURRENT_STATE 必帶 targetGuestSocketId: requestId
+    tabMsgs.length = 0;
+    await coord.approveJoinRequest('peer-guest-99');
+    await new Promise((r) => setTimeout(r, 650));
+    assert(
+      p2pApprovedReq === 'peer-guest-99' &&
+        tabMsgs.some(
+          (x) =>
+            x.msg?.type === 'CS_REQUEST_CURRENT_STATE' &&
+            x.msg?.payload?.targetGuestSocketId === 'peer-guest-99'
+        ),
+      '[Fix-P2P 實測] BG_APPROVE_JOIN_REQUEST 單播補帶 targetGuestSocketId，不干擾其他已同步觀眾'
+    );
+
+    // 3.5 verifyRoomHealth 偵測 P2P 失效 -> 必呼 p2pTransport.disconnect (內含 closeOffscreenDocument)
+    const prevP2PDisconnect = p2pDisconnected;
+    await coord.verifyRoomHealth();
+    assert(
+      p2pDisconnected > prevP2PDisconnect,
+      '[Fix-P2P 實測] verifyRoomHealth 偵測 P2P 失效清房時確實釋放 Offscreen Document'
+    );
+
+    // 3.6 中繼觀眾收到 REDIRECT_ROOM -> 透過同一 RoomCoordinator 通知 Popup (broadcastRoomState)
+    await coord.joinRoom({ shareCode: 'DEF:REL002', mode: 'DEFAULT' });
+    runtimeMsgs.length = 0;
+    relayCbs.onRedirectRoom('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    assert(
+      runtimeMsgs.some((m) => m?.type === 'CS_ROOM_STATE_CHANGED' && m?.payload?.currentUrl === 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+      '[Fix-Relay 實測] 中繼觀眾收到 REDIRECT_ROOM 同步呼叫 broadcastRoomState 更新 Popup'
+    );
+    await coord.leaveRoom(false, false);
+  } finally {
+    globalThis.chrome = prevChromeCoord;
+  }
+
+  // 3.7 Offscreen Host sendData(REDIRECT_ROOM) 同步更新 hostCurrentUrl + Guest isSettled 守衛 + Host peer.reconnect
+  {
+    const prevChromeOff = globalThis.chrome;
+    try {
+      globalThis.chrome = { runtime: { sendMessage: () => Promise.resolve() } };
+      const hostRedirMgr = new PeerJSWebRTCManager(false);
+      hostRedirMgr['role'] = 'HOST';
+      hostRedirMgr['hostCurrentUrl'] = 'https://www.youtube.com/watch?v=oldVideo001';
+      hostRedirMgr.sendData({ type: 'REDIRECT_ROOM', targetUrl: 'https://www.youtube.com/watch?v=newVideo002' });
+      assert(
+        hostRedirMgr['hostCurrentUrl'] === 'https://www.youtube.com/watch?v=newVideo002',
+        '[Fix-P2P 實測] P2P 房主送出 REDIRECT_ROOM 時同步更新 Offscreen hostCurrentUrl，確保晚連觀眾拿到最新影片'
+      );
+      assert(
+        offscreenSrc.includes('if (isSettled)') &&
+          offscreenSrc.includes('this.guestConnection && this.guestConnection.open') &&
+          offscreenSrc.includes('(peer as any).reconnect()') &&
+          offscreenSrc.includes('applySyncSequence({'),
+        '[Fix-P2P] Offscreen 補齊觀眾 peer.on(error) isSettled 守衛、房主 peer.reconnect() 韌性與共用 applySyncSequence'
+      );
+    } finally {
+      globalThis.chrome = prevChromeOff;
+    }
+  }
+
+  // 3.8 Host 5 秒卡頓廣播補齊欄位 & background/index.ts 消除房間操作 mode === 'P2P' 分支
+  const bgIndexOnlySrc = fs.readFileSync(path.join(__dirname, 'src/background/index.ts'), 'utf-8');
+  assert(
+    !bgIndexOnlySrc.includes("room.mode === 'P2P'") &&
+      !bgIndexOnlySrc.includes("currentRoomState.mode === 'P2P'") &&
+      !bgIndexOnlySrc.includes("activeRoom?.mode === 'P2P'") &&
+      contentSrc.includes("roomPlaybackState = 'PAUSED';") &&
+      contentSrc.includes('房主偵測到嚴重網路卡頓 (>5s)') &&
+      contentSrc.includes('房主卡頓恢復，發送 PLAY 恢復全房'),
+    '[BS-13] background/index.ts 完全移除房間操作 mode === P2P 分支，且 syncEngine 5 秒卡頓廣播已補齊完整同步欄位'
+  );
+
+  // 4. MPA 跨頁換集意圖保留 (playlistIntent.ts) 執行期實測
+  const intentModulePath = path.join(__dirname, 'dist_test/playlistIntent.mjs');
+  execSync(
+    `npx esbuild "${path.join(__dirname, 'src/background/modules/playlistIntent.ts')}" --bundle --format=esm --outfile="${intentModulePath}"`,
+    { stdio: 'pipe' }
+  );
+  const {
+    PLAYLIST_INTENT_STORAGE_KEY,
+    savePlaylistIntent,
+    getValidPlaylistIntent,
+    clearPlaylistIntent
+  } = await import(`file://${intentModulePath.replace(/\\/g, '/')}`);
+
+  const prevChromeIntent = globalThis.chrome;
+  const mockSessionStore = {};
+  globalThis.chrome = {
+    storage: {
+      session: {
+        set: (obj) => { Object.assign(mockSessionStore, obj); return Promise.resolve(); },
+        get: (_keys, cb) => { if (cb) cb(mockSessionStore); return Promise.resolve(mockSessionStore); },
+        remove: (keys) => { keys.forEach((k) => delete mockSessionStore[k]); return Promise.resolve(); }
+      }
+    }
+  };
+  try {
+    const tBase = 1_700_000_000_000;
+    await savePlaylistIntent(
+      {
+        tabId: 77,
+        roomId: 'MPA001',
+        hostname: 'ani.gamer.com.tw',
+        source: 'Bahamut Episode/Next Click',
+        confirmedSupported: true,
+        timestamp: tBase
+      },
+      tBase
+    );
+    const hit = await getValidPlaylistIntent(77, 'MPA001', tBase + 5000, 'https://ani.gamer.com.tw/animeVideo.php?sn=38211');
+    const crossSiteBlocked = await getValidPlaylistIntent(77, 'MPA001', tBase + 5000, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    const wrongTab = await getValidPlaylistIntent(88, 'MPA001', tBase + 5000, 'https://ani.gamer.com.tw/animeVideo.php?sn=38211');
+    const wrongRoom = await getValidPlaylistIntent(77, 'OTHER1', tBase + 5000, 'https://ani.gamer.com.tw/animeVideo.php?sn=38211');
+    const expired = await getValidPlaylistIntent(77, 'MPA001', tBase + 20_000, 'https://ani.gamer.com.tw/animeVideo.php?sn=38211');
+    assert(
+      Boolean(hit) &&
+        hit.source === 'Bahamut Episode/Next Click' &&
+        Boolean(mockSessionStore[PLAYLIST_INTENT_STORAGE_KEY]) &&
+        crossSiteBlocked === null &&
+        wrongTab === null &&
+        wrongRoom === null &&
+        expired === null,
+      '[MPA 連播實測] playlistIntent 精準於 chrome.storage.session 跨頁保留 15 秒換集意圖並嚴格隔離 tabId / roomId / 同站點網域 / TTL'
+    );
+
+    // 4.1 驗證跨子網域同平台匹配 (static.crunchyroll.com -> www.crunchyroll.com) 與多分頁 SW 重啟不互相覆蓋
+    mockSessionStore[PLAYLIST_INTENT_STORAGE_KEY] = {
+      '10': {
+        tabId: 10,
+        roomId: 'MPA010',
+        hostname: 'ani.gamer.com.tw',
+        source: 'Existing Tab Intent',
+        confirmedSupported: true,
+        timestamp: tBase
+      }
+    };
+    await savePlaylistIntent(
+      {
+        tabId: 99,
+        roomId: 'CR001',
+        hostname: 'static.crunchyroll.com',
+        source: 'Crunchyroll Next/Episode Click',
+        confirmedSupported: true,
+        timestamp: tBase
+      },
+      tBase
+    );
+    const crSamePlatform = await getValidPlaylistIntent(99, 'CR001', tBase + 3000, 'https://www.crunchyroll.com/watch/G999');
+    const preservedTab10 = await getValidPlaylistIntent(10, 'MPA010', tBase + 3000, 'https://ani.gamer.com.tw/animeVideo.php?sn=1002');
+    assert(
+      Boolean(crSamePlatform) &&
+        Boolean(preservedTab10) &&
+        preservedTab10.source === 'Existing Tab Intent',
+      '[MPA 連播實測] 支援同平台跨子網域 (static.crunchyroll.com <-> www.crunchyroll.com) 且寫入新分頁意圖不覆蓋既有 session 分頁意圖'
+    );
+    await clearPlaylistIntent();
+  } finally {
+    globalThis.chrome = prevChromeIntent;
+  }
+
+  // 5. Shadow DOM 穿透查詢 (querySelectorDeep) + e.composedPath() 點擊捕捉 + Crunchyroll 跨 Frame 同步實測
+  const domUtilsModulePath = path.join(__dirname, 'dist_test/videoDomUtils.mjs');
+  execSync(
+    `npx esbuild "${path.join(__dirname, 'src/content/adapters/videoDomUtils.ts')}" --bundle --format=esm --outfile="${domUtilsModulePath}"`,
+    { stdio: 'pipe' }
+  );
+  const { querySelectorDeep } = await import(`file://${domUtilsModulePath.replace(/\\/g, '/')}`);
+
+  const innerShadowBtn = {
+    matches: (sel) => sel.includes('[data-testid="episode-card"]'),
+    closest: (sel) => (sel.includes('[data-testid="episode-card"]') ? innerShadowBtn : null)
+  };
+  const mockShadowRoot = {
+    querySelector: (sel) => (sel.includes('episode-card') ? innerShadowBtn : null),
+    querySelectorAll: () => []
+  };
+  const mockShadowHost = {
+    shadowRoot: mockShadowRoot,
+    matches: () => false,
+    closest: () => null
+  };
+  const mockShadowDoc = {
+    querySelector: () => null,
+    querySelectorAll: () => [mockShadowHost]
+  };
+  assert(
+    querySelectorDeep('[data-testid="episode-card"]', mockShadowDoc) === innerShadowBtn,
+    '[Shadow DOM 實測] querySelectorDeep 成功穿透 Open ShadowRoot 偵測 Disney+ / Apple TV+ 內部選集元件'
+  );
+  assert(
+    matchPlaylistClickForHostname('www.disneyplus.com', mockShadowHost, [innerShadowBtn, mockShadowHost]).matched === true &&
+      matchPlaylistClickForHostname('www.disneyplus.com', mockShadowHost).matched === false,
+    '[Shadow DOM 實測] matchPlaylistClickForHostname 透過 e.composedPath() 突破 Shadow DOM retargeting 捕捉 Disney+ 選集卡點擊'
+  );
+  assert(
+    bgSrc.includes('CS_PARENT_URL_UPDATED') &&
+      bgSrc.includes('changeInfo.url') &&
+      bgSrc.includes('CS_PLAYLIST_INTENT_SYNCED') &&
+      contentSrc.includes("type === 'CS_PARENT_URL_UPDATED'") &&
+      contentSrc.includes("type === 'CS_PLAYLIST_INTENT_SYNCED'") &&
+      contentSrc.includes("handleUrlOrVideoChange('Cross-Frame Playlist Intent Synced')") &&
+      contentSrc.includes('if (isTopFrame || isAllowedPlayerFrame)') &&
+      matchPlaylistClickForHostname('static.crunchyroll.com', makeTargetWithClass(['[data-testid*="next_episode" i]'])).matched === true,
+    '[Crunchyroll 跨 Frame] Background 監聽 changeInfo.url 即時更新 parentTabUrl，iframe 支援 Vilos 下一集按鈕與遲到意圖補觸發導航'
+  );
+
+  // 6. BETA 優先三大平台專項檢核：Niconico / Disney+ / Prime Video
+  // 6.1 Niconico（維持零新增 Manifest 主機權限以確保 v2.12.1 無痛靜默升級，同時保留 sp.nicovideo.jp 網址轉正規化相容）
+  assert(
+    !manifestObj.host_permissions.includes('https://sp.nicovideo.jp/*') &&
+      manifestObj.host_permissions.includes('https://www.nicovideo.jp/*') &&
+      isUrlAllowed('https://sp.nicovideo.jp/watch/sm9') === true &&
+      getCanonicalVideoUrl('https://sp.nicovideo.jp/watch/sm9') === 'https://www.nicovideo.jp/watch/sm9' &&
+      matchPlaylistClickForHostname('www.nicovideo.jp', makeTargetWithClass(['[aria-label*="Next" i]'])).matched === true &&
+      matchPlaylistClickForHostname('www.nicovideo.jp', makeTargetWithClass(['[aria-label*="前の動画"]'])).matched === true,
+    '[VERIFIED: Niconico] 維持零擴權靜默升級（不新增 sp.nicovideo.jp Manifest 權限），保留網址轉 www.nicovideo.jp 與 Next / 前の動画 選擇器'
+  );
+
+  // 6.2 Disney+
+  const disneyAdapterInst = PLATFORM_ADAPTERS.find((a) => a.id === 'disney');
+  assert(
+    Boolean(disneyAdapterInst) &&
+      isPlatformActive('https://www.disneyplus.com/series/shogun/12345abc') === false &&
+      isNonVideoBrowsePage('https://www.disneyplus.com/series/shogun/12345abc') === true &&
+      isPlatformActive('https://www.disneyplus.com/play/4b045e77-5060') === true &&
+      isUrlAllowed('https://www.disneyplus.com/video/4b045e77-5060') === true &&
+      matchPlaylistClickForHostname('www.disneyplus.com', makeTargetWithClass(['[data-testid="episode-card"]'])).matched === true,
+    '[BETA: Disney+] ID 統一為 disney、/series/ 正確歸類為非播放介紹頁、episode-card 納入點擊選擇器且支援 Shadow DOM'
+  );
+
+  // 6.3 Prime Video
+  const primeAdapterInst = PLATFORM_ADAPTERS.find((a) => a.id === 'prime');
+  const { findPrimeVideo, isPrimeTrailerVideo } = await import(`file://${adaptersModulePath.replace(/\\/g, '/')}`);
+  const prevDocPrime = globalThis.document;
+  try {
+    const mockTrailerVideo = {
+      tagName: 'VIDEO',
+      paused: false,
+      muted: true,
+      loop: true,
+      offsetWidth: 1280,
+      offsetHeight: 720,
+      closest: (sel) => (sel.includes('trailer') ? {} : null)
+    };
+    const mockMainPrimeVideo = {
+      tagName: 'VIDEO',
+      paused: false,
+      muted: false,
+      loop: false,
+      offsetWidth: 1280,
+      offsetHeight: 720,
+      closest: (sel) => (sel.includes('#dv-web-player') ? {} : null)
+    };
+    globalThis.document = {
+      querySelectorAll: (sel) => (sel.includes('#dv-web-player') ? [mockTrailerVideo, mockMainPrimeVideo] : [])
+    };
+    const pickedPrime = findPrimeVideo();
+    assert(
+      Boolean(primeAdapterInst) &&
+        !manifestObj.host_permissions.includes('https://amazon.com/*') &&
+        manifestObj.host_permissions.includes('https://www.amazon.com/*') &&
+        isUrlAllowed('https://amazon.com/gp/video/detail/B08W5B4N7M') === true &&
+        getCanonicalVideoUrl('https://amazon.com/gp/video/detail/B08W5B4N7M') === 'https://www.amazon.com/gp/video/detail/B08W5B4N7M' &&
+        isUrlAllowed('https://www.primevideo.com/watch?gti=amzn1.dv.gti.12345678-abcd') === true &&
+        isUrlAllowed('https://www.primevideo.com/region/fe/watch?gti=amzn1.dv.gti.12345678-abcd') === true &&
+        isUrlAllowed('https://www.twitch.tv/shroud?referrer=raid') === true &&
+        isUrlAllowed('https://www.twitch.tv/shroud/clip/FunClip123?filter=clips') === true &&
+        isUrlAllowed('https://www.twitch.tv/downloads?foo=1') === false &&
+        getCanonicalVideoUrl('https://www.primevideo.com/watch?gti=amzn1.dv.gti.12345678-abcd&ref=x') ===
+          'https://www.primevideo.com/watch?gti=amzn1.dv.gti.12345678-abcd' &&
+        isPrimeTrailerVideo(mockTrailerVideo) === true &&
+        isPrimeTrailerVideo(mockMainPrimeVideo) === false &&
+        pickedPrime === mockMainPrimeVideo &&
+        matchPlaylistClickForHostname('www.primevideo.com', makeTargetWithClass(['.dv-player-next-episode'])).matched === true &&
+        matchPlaylistClickForHostname('www.amazon.com', makeTargetWithClass(['[data-testid="episode-item"]'])).matched === true,
+      '[BETA: Prime Video & Twitch 邊界] ID 統一為 prime、維持零擴權靜默升級（沿用 www.amazon.com）、保留 /watch?gti= 與區域路徑、過濾背景預告片、補齊選擇器，且 Twitch 放行帶參數頻道/Clip'
+    );
+  } finally {
+    globalThis.document = prevDocPrime;
+  }
+
+  // 7. 進階競態與韌性實測：P2P 極速核准緩衝、握手重試不誤殺 Offscreen、單人房主信令退避重連
+  {
+    const prevChromeRace = globalThis.chrome;
+    let p2pDisconnectCalls = 0;
+    let earlyP2pCbs = null;
+    try {
+      globalThis.chrome = {
+        runtime: { sendMessage: () => Promise.resolve() },
+        tabs: { query: (_q, cb) => cb([]), sendMessage: () => Promise.resolve(), update: () => Promise.resolve() },
+        action: { setBadgeText: () => {} },
+        alarms: { get: (_n, cb) => cb(null), create: () => {}, clear: () => Promise.resolve() },
+        storage: { local: { remove: () => {} }, session: { set: () => {}, remove: () => {} } }
+      };
+      const relayStub = {
+        kind: 'RELAY',
+        capabilities: { requiresJoinApproval: false, supportsReconnection: true, supportsHostTransfer: true },
+        bindEvents: () => {},
+        createRoom: async () => ({ success: false }),
+        joinRoom: async () => ({ success: false }),
+        sendSyncState: () => {},
+        sendRedirectRoom: () => {},
+        sendTogglePermission: () => {},
+        sendRequestInitSync: () => {},
+        disconnect: async () => {},
+        checkHealth: async () => ({ healthy: true })
+      };
+      const p2pStub = {
+        kind: 'P2P',
+        capabilities: { requiresJoinApproval: true, supportsReconnection: false, supportsHostTransfer: false },
+        bindEvents: (cbs) => { earlyP2pCbs = cbs; },
+        createRoom: async () => ({ success: false }),
+        joinRoom: async () => {
+          // 模擬房主極速核准：在 joinRoom() 尚未回傳與寫入 roomState 前，先觸發 onGuestApproved！
+          earlyP2pCbs.onGuestApproved({
+            roomId: 'P2PFST',
+            hostCurrentUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            allowGuestControl: true,
+            memberCount: 3
+          });
+          return {
+            success: true,
+            roomId: 'P2PFST',
+            isHost: false,
+            allowGuestControl: false,
+            mode: 'P2P',
+            p2pStatus: 'CONNECTING',
+            guestAwaitingApproval: true
+          };
+        },
+        sendSyncState: () => {},
+        sendRedirectRoom: () => {},
+        sendTogglePermission: () => {},
+        sendRequestInitSync: () => {},
+        disconnect: async () => { p2pDisconnectCalls += 1; },
+        checkHealth: async () => ({ healthy: true })
+      };
+
+      const raceCoord = new RoomCoordinator(relayStub, p2pStub);
+      await raceCoord.leaveRoom(false, false);
+      p2pDisconnectCalls = 0;
+
+      // 7.1 無活躍房間時收到孤立 P2P DISCONNECTED 不得誤殺 Offscreen (保留重試與診斷日誌)
+      earlyP2pCbs.onTerminalDisconnect('ERR_P2P_CONNECTION_LOST', false);
+      assert(
+        p2pDisconnectCalls === 0 && offscreenSrc.includes('this.close(false);'),
+        '[Fix-P2P 實測] 握手重試期間 this.close(false) 與無活躍房間之孤立 DISCONNECTED 絕不誤殺 Offscreen Document'
+      );
+
+      // 7.2 房主極速核准早於 joinRoom() 回傳抵達時，pendingEarlyGuestApproval 完整承接而不卡死轉圈
+      const fastJoinRes = await raceCoord.joinRoom({ shareCode: 'P2P:P2PFST', mode: 'P2P' });
+      assert(
+        fastJoinRes.success === true &&
+          fastJoinRes.roomState.p2pStatus === 'CONNECTED' &&
+          fastJoinRes.roomState.guestAwaitingApproval === false &&
+          fastJoinRes.roomState.allowGuestControl === true &&
+          fastJoinRes.roomState.connectedPeerCount === 3 &&
+          fastJoinRes.roomState.currentUrl === 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        '[Fix-P2P 實測] BG_P2P_GUEST_APPROVED 早於 joinRoom() 寫入 roomState 時由 pendingEarlyGuestApproval 精準承接，零永久轉圈競態'
+      );
+      await raceCoord.leaveRoom(false, false);
+
+      // 7.3 單人房主遇暫態信令中斷時，scheduleHostReconnect 排程退避重連且不立即拆房，close() 時正確清理計時器
+      const soloHostMgr = new PeerJSWebRTCManager(false);
+      let reconnectCalled = 0;
+      const fakePeer = {
+        destroyed: false,
+        disconnected: true,
+        reconnect: () => { reconnectCalled += 1; },
+        destroy: () => {}
+      };
+      soloHostMgr['role'] = 'HOST';
+      soloHostMgr['peer'] = fakePeer;
+      soloHostMgr['isLeavingGracefully'] = false;
+      const scheduled1 = soloHostMgr['scheduleHostReconnect'](fakePeer, 'network');
+      const deduped = soloHostMgr['scheduleHostReconnect'](fakePeer, 'disconnected');
+      const attemptsAfterSchedule = soloHostMgr['hostReconnectAttempts'];
+      const hasTimerBeforeClose = Boolean(soloHostMgr['hostReconnectTimer']);
+      soloHostMgr.close(false);
+      assert(
+        scheduled1 === true &&
+          deduped === true &&
+          attemptsAfterSchedule === 1 &&
+          hasTimerBeforeClose === true &&
+          soloHostMgr['hostReconnectTimer'] === null &&
+          reconnectCalled === 0,
+        '[Fix-P2P 實測] 單人房主遇暫態信令異常正確排程退避重連（去重不連環觸發）並於 close() 釋放重連計時器'
+      );
+    } finally {
+      globalThis.chrome = prevChromeRace;
+    }
+  }
+
+  // 8. 實驗性 BETA 確定性邏輯缺陷與第二項 Shadow DOM / 雙影片挑選實證修復回歸測試
+  {
+    console.log('\n--- 測試套件 20: BETA 確定性邏輯缺陷、白名單回歸與 Shadow DOM Watchdog 實測 ---');
+
+    // 8.1 愛奇藝 iq.com 中文 %XX 編碼、ASCII 接 %/. 不截斷 404，且跨語系同尾段 ID 判同片
+    const iqZh = 'https://www.iq.com/play/%E5%A2%A8%E9%9B%A8%E9%9B%B2%E9%96%93-19rr1234ab?lang=zh_tw';
+    const iqAsciiZh = 'https://www.iq.com/play/2026-%E5%A2%A8%E9%9B%A8-19rr1234ab';
+    const iqDot = 'https://www.iq.com/play/mr.-queen-ep1-19rr1234ab';
+    const iqEn = 'https://www.iq.com/play/the-double-19rr1234ab';
+    assert(
+      isUrlAllowed(iqZh) &&
+        isUrlAllowed(iqAsciiZh) &&
+        isUrlAllowed(iqDot) &&
+        getCanonicalVideoUrl(iqAsciiZh) === 'https://www.iq.com/play/2026-%E5%A2%A8%E9%9B%A8-19rr1234ab' &&
+        getCanonicalVideoUrl(iqDot) === 'https://www.iq.com/play/mr.-queen-ep1-19rr1234ab' &&
+        getVideoIdentifier(iqZh) === 'iqiyi:19rr1234ab' &&
+        isSameVideoOrWebsite(iqZh, iqEn),
+      '[BETA-Fix] 愛奇藝 iq.com 放行中文 %XX 與含點號 slug、絕不截斷為 404，且跨語系同尾段 ID 精準判為同片'
+    );
+
+    // 8.2 friDay /sn/<id>?episode=N 保留集數防換集失效，且 /player/<id> 與 /player?sn= 皆可辨識
+    const friSn2 = 'https://video.friday.tw/sn/12345?episode=2&ref=banner';
+    const friSn3 = 'https://video.friday.tw/sn/12345?episode=3';
+    assert(
+      getCanonicalVideoUrl(friSn2) === 'https://video.friday.tw/sn/12345?episode=2' &&
+        !isSameVideoOrWebsite(friSn2, friSn3) &&
+        getVideoIdentifier('https://video.friday.tw/player/98765') === 'friday:player:98765' &&
+        getVideoIdentifier('https://video.friday.tw/player?sn=98765&episode=2') === 'friday:player:98765?episode=2',
+      '[BETA-Fix] friDay /sn/ 保留 ?episode= 確保換集精準辨識，且 /player/<id> 與 /player?sn= 皆具合法識別碼'
+    );
+
+    // 8.3 白名單正則回歸修補：Netflix /tw/watch/、Disney+ & Crunchyroll /es-419/、Twitch Clip 尾斜線、大寫 HTTPS://、Max 保留語系、Apple TV+ ?episodeId=
+    assert(
+      isUrlAllowed('https://www.netflix.com/tw/watch/81759292') &&
+        isUrlAllowed('https://www.disneyplus.com/es-419/play/abc-123') &&
+        isUrlAllowed('https://www.crunchyroll.com/es-419/watch/G14U41234/episode-1') &&
+        isUrlAllowed('https://www.twitch.tv/shroud/clip/CoolClip-123/') &&
+        isUrlAllowed('HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ') &&
+        getCanonicalVideoUrl('https://www.max.com/tw/zh/video/watch/uuid1/uuid2?ref=1') ===
+          'https://www.max.com/tw/zh/video/watch/uuid1/uuid2' &&
+        !isSameVideoOrWebsite(
+          'https://tv.apple.com/us/show/severance/umc.cmc.1srk2goyh2q2zdxcx605w8vtx?episodeId=ep1',
+          'https://tv.apple.com/us/show/severance/umc.cmc.1srk2goyh2q2zdxcx605w8vtx?episodeId=ep2'
+        ),
+      '[BETA-Fix] 白名單與正規化完整修補 Netflix 區域前綴、Disney+/Crunchyroll es-419、Twitch Clip 尾斜線、大寫 HTTPS、Max 語系前綴與 Apple TV+ ?episodeId='
+    );
+
+    // 8.4 pickBestNonAdVideo 雙 <video> 暫停同面積平手實測：已載入正片必勝過排在前面的空殼節點，且降權 AMP-BACKGROUND-VIDEO
+    const domUtilsForTie = await import(`file://${domUtilsModulePath.replace(/\\/g, '/')}`);
+    const prevWin = globalThis.window;
+    try {
+      globalThis.window = {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+      };
+      const mkVid = ({ id, loaded, bgHost = false, paused = true }) => ({
+        id,
+        paused,
+        readyState: loaded ? 4 : 0,
+        duration: loaded ? 1800 : NaN,
+        currentSrc: loaded ? 'blob:https://example.com/main' : '',
+        offsetWidth: 1280,
+        offsetHeight: 720,
+        getAttribute: () => (loaded ? 'blob:https://example.com/main' : null),
+        closest: () => null,
+        getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+        getRootNode: () => (bgHost ? { host: { tagName: 'AMP-BACKGROUND-VIDEO' } } : {})
+      });
+      const emptyPlaceholder = mkVid({ id: 'empty', loaded: false });
+      const loadedMain = mkVid({ id: 'loaded-main', loaded: true });
+      const appleBgPreview = mkVid({ id: 'apple-bg', loaded: true, bgHost: true, paused: false });
+      const appleMain = mkVid({ id: 'apple-main', loaded: true, bgHost: false, paused: true });
+
+      const pickedTie = domUtilsForTie.pickBestNonAdVideo([emptyPlaceholder, loadedMain]);
+      const pickedApple = domUtilsForTie.pickBestNonAdVideo([appleBgPreview, appleMain]);
+      assert(
+        pickedTie === loadedMain && pickedApple === appleMain,
+        '[BETA-Fix 實測] pickBestNonAdVideo 於同面積雙 <video> 暫停平手必選已載入正片，且於 Apple TV+ 優先避開 AMP-BACKGROUND-VIDEO 背景預覽片'
+      );
+    } finally {
+      globalThis.window = prevWin;
+    }
+
+    // 8.5 Apple TV+ 單部電影不誤開連播、Shadow DOM Watchdog 脫困、Crunchyroll allFrames 熱重注與 Offscreen approveJoinRequest 防空值覆寫
+    const appleAdapter = PLATFORM_ADAPTERS.find((a) => a.id === 'appletv');
+    const prevDocApple = globalThis.document;
+    try {
+      globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+      assert(
+        appleAdapter.isPlaylistSupported({ pathname: '/us/movie/f1/umc.cmc.movie1', search: '' }) === false &&
+          appleAdapter.isPlaylistSupported({ pathname: '/us/episode/ep1/umc.cmc.ep1', search: '' }) === true &&
+          appleAdapter.isPlaylistSupported({ pathname: '/us/show/severance/umc.cmc.show1', search: '?episodeId=ep2' }) === true,
+        '[BETA-Fix 實測] Apple TV+ 單部電影 /movie/ 不再誤判支援自動連播，/episode/ 與 ?episodeId= 正常啟用'
+      );
+    } finally {
+      globalThis.document = prevDocApple;
+    }
+
+    const syncEngineSrcFix = fs.readFileSync(path.join(__dirname, 'src/content/syncEngine.ts'), 'utf8');
+    const redirectorSrcFix = fs.readFileSync(path.join(__dirname, 'src/background/modules/redirector.ts'), 'utf8');
+    const offscreenSrcFix = fs.readFileSync(path.join(__dirname, 'src/offscreen/index.ts'), 'utf8');
+    assert(
+      syncEngineSrcFix.includes('shouldProbeShadowUpgrade') &&
+        redirectorSrcFix.includes('allFrames: true') &&
+        offscreenSrcFix.includes('if (hostCurrentUrl) {'),
+      '[BETA-Fix & Item #2] Shadow DOM Watchdog 預覽片脫困探測、Crunchyroll 熱重注 allFrames: true 與 Offscreen approveJoinRequest 防空值覆寫皆已就位'
+    );
+  }
 }
 
 // ----------------------------------------------------

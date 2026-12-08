@@ -3,15 +3,12 @@ import {
   ExtensionMessage,
   PlaybackConflictState,
   RoomStateInfo,
-  getCanonicalVideoUrl,
-  getVideoIdentifier,
-  isNonVideoBrowsePage,
-  validateSyncData
+  getCanonicalVideoUrl
 } from '../types/protocol';
 import { HOST_WHITELIST, isPlatformPermitted, isUniversalSupportedUrl } from '../platforms';
 import { DEFAULT_SERVER_URL } from '../config';
 import { sanitizeLog } from '../utils/sanitize';
-import { parseConnectionCode, formatShareCode } from '../utils/connectionParser';
+import { parseConnectionCode } from '../utils/connectionParser';
 import {
   buildUnifiedDiagnosticReport,
   recordContentionDiagnostic,
@@ -22,49 +19,40 @@ import {
   getCandidatesUnlocked,
   getRoomState,
   getUserId,
-  isSessionStale,
   persistRoomSession,
-  setRoomState,
-  touchRoomPlaybackActivity,
-  touchRoomSessionActivity
+  setRoomState
 } from './modules/session';
-import { clearBadgeAndResetSession, initKeepAliveListeners, setIdleAutoLeaveHandler, syncKeepAliveAlarm } from './modules/keepAlive';
-import { closeOffscreenDocument, hasOffscreenDocument, sendOffscreenMessage } from './modules/offscreenManager';
+import {
+  initKeepAliveListeners,
+  setIdleAutoLeaveHandler,
+  setTransportHealthCheckHandler,
+  syncKeepAliveAlarm
+} from './modules/keepAlive';
+import { sendOffscreenMessage } from './modules/offscreenManager';
 import {
   broadcastRoomState,
   broadcastToVideoTabs,
   isUrlAllowed,
   reinjectExistingVideoTabs,
-  syncJoinRequestBadge,
   verifyAndRedirect
 } from './modules/redirector';
-import { disconnectSocket, getSocket, initSocketConnection } from './modules/socketClient';
+import { RelayTransport, initSocketConnection } from './modules/socketClient';
+import { P2PTransport } from './modules/p2pTransport';
+import { RoomCoordinator } from './modules/roomCoordinator';
+import { clearPlaylistIntent, getValidPlaylistIntent, savePlaylistIntent } from './modules/playlistIntent';
 
 // 規格 5.1 安全白名單單一真理來源 (由 platforms.ts 統一維護並轉匯出供相容性引用)
 export { HOST_WHITELIST };
 export { isUrlAllowed, verifyAndRedirect };
 
-function performGracefulLeave(): void {
-  const activeRoom = getRoomState();
-  const wasP2P = activeRoom?.mode === 'P2P';
-  disconnectSocket(true);
-  clearBadgeAndResetSession(true);
+const relayTransport = new RelayTransport();
+const p2pTransport = new P2PTransport();
+const roomCoordinator = new RoomCoordinator(relayTransport, p2pTransport);
 
-  if (wasP2P) {
-    // 等待 Offscreen 完成 ROOM_CLOSED / GUEST_LEFT 優雅通知並沖刷 DataChannel 後再關閉 Offscreen Document
-    const gracefulClosePromise = chrome.runtime
-      .sendMessage({
-        type: 'OFFSCREEN_CLOSE_P2P',
-        payload: { graceful: true }
-      } as ExtensionMessage)
-      .catch(() => {});
-    const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 400));
-    Promise.race([gracefulClosePromise, timeoutPromise]).finally(() => {
-      closeOffscreenDocument().catch(() => {});
-    });
-  } else {
-    closeOffscreenDocument().catch(() => {});
-  }
+export { roomCoordinator };
+
+function performGracefulLeave(): void {
+  void roomCoordinator.leaveRoom(true, true);
 }
 
 const hydrateBackgroundSession = () =>
@@ -79,8 +67,7 @@ const hydrateBackgroundSession = () =>
           );
           const latest = getRoomState();
           if (latest && latest.roomId === saved.roomId && latest.connectionStatus !== 'CONNECTED') {
-            disconnectSocket(false);
-            clearBadgeAndResetSession(true);
+            void roomCoordinator.leaveRoom(false, true);
           }
         });
       }
@@ -91,6 +78,7 @@ const hydrateBackgroundSession = () =>
 hydrateBackgroundSession().then(() => {
   reinjectExistingVideoTabs();
 });
+setTransportHealthCheckHandler((room, now) => roomCoordinator.handleKeepAliveHealthCheck(room, now));
 setIdleAutoLeaveHandler(() => {
   performGracefulLeave();
   if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
@@ -116,9 +104,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
 if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     console.log('[Background] 瀏覽器冷啟動，清除任何舊工作階段殘留');
-    disconnectSocket(false);
-    closeOffscreenDocument().catch(() => {});
-    clearBadgeAndResetSession(false);
+    void roomCoordinator.leaveRoom(false, false);
   });
 }
 
@@ -134,17 +120,6 @@ if (typeof chrome !== 'undefined' && chrome.windows?.onRemoved && chrome.windows
   });
 }
 
-function sanitizeRoomInitialUrl(rawUrl?: string): string {
-  const isBrowserInternalUrl =
-    typeof rawUrl === 'string' &&
-    (rawUrl.startsWith('chrome://') ||
-      rawUrl.startsWith('about:') ||
-      rawUrl.startsWith('edge://') ||
-      rawUrl.startsWith('chrome-extension://') ||
-      rawUrl.startsWith('moz-extension://'));
-  return isBrowserInternalUrl ? '' : getCanonicalVideoUrl(rawUrl);
-}
-
 /**
  * 解析複合分享碼 (RoomID|Base64(ServerURL))
  */
@@ -157,409 +132,8 @@ export function parseShareCode(inputCode: string): { roomId: string; serverUrl: 
   };
 }
 
-function handleCreateRoom(payload: any, sendResponse: (res: any) => void): void {
-  const mode: ConnectionMode = payload?.mode || 'DEFAULT';
-  const serverUrl = payload?.customServerUrl || DEFAULT_SERVER_URL;
-  const cleanUrl = sanitizeRoomInitialUrl(payload?.currentUrl);
-  const userId = getUserId();
-  const candidatesUnlocked = getCandidatesUnlocked();
-  const defaultAllowGuestControl = Boolean(payload?.allowGuestControl ?? payload?.defaultAllowGuestControl);
-
-  if (mode === 'P2P') {
-    sendOffscreenMessage({
-      type: 'OFFSCREEN_PEER_CREATE_ROOM',
-      payload: { userId, allowGuestControl: defaultAllowGuestControl }
-    } as ExtensionMessage)
-      .then((res) => {
-        if (res?.success) {
-          const compositeCode = formatShareCode('P2P', res.roomId);
-          const now = Date.now();
-          const nextState: RoomStateInfo = {
-            roomId: res.roomId,
-            isHost: true,
-            allowGuestControl: defaultAllowGuestControl,
-            serverUrl: 'P2P',
-            currentUrl: cleanUrl,
-            mode: 'P2P',
-            p2pStatus: 'CONNECTED',
-            connectionStatus: 'CONNECTED',
-            connectedPeerCount: 1,
-            pendingJoinRequests: [],
-            compositeCode,
-            lastActiveAt: now,
-            lastPlaybackActivityAt: now,
-            idleSince: now
-          };
-          setRoomState(nextState);
-          persistRoomSession(nextState);
-          syncKeepAliveAlarm(true);
-          sendOffscreenMessage({
-            type: 'OFFSCREEN_UPDATE_PERMISSION',
-            payload: { allowGuestControl: defaultAllowGuestControl }
-          } as ExtensionMessage).catch(() => {});
-          broadcastRoomState(nextState);
-          sendResponse({
-            success: true,
-            compositeCode,
-            roomId: res.roomId,
-            roomState: nextState
-          });
-        } else {
-          const errCode = res?.error || 'ERR_P2P_SIGNAL_FAILED';
-          sendResponse({ success: false, error: errCode, code: errCode });
-        }
-      })
-      .catch((err) => {
-        sendResponse({ success: false, error: err?.message || 'ERR_P2P_SIGNAL_FAILED', code: 'ERR_P2P_SIGNAL_FAILED' });
-      });
-    return;
-  }
-
-  initSocketConnection(serverUrl)
-    .then((s) => {
-      s.emit('CREATE_ROOM', {
-        event: 'CREATE_ROOM',
-        data: {
-          userId,
-          currentUrl: cleanUrl,
-          isSelfHosted: mode === 'CUSTOM_IP' || !!payload?.customServerUrl,
-          mode,
-          customServerUrl: mode === 'CUSTOM_IP' ? serverUrl : undefined,
-          language: payload?.language,
-          allowUniversal: candidatesUnlocked,
-          allowGuestControl: defaultAllowGuestControl
-        }
-      });
-
-      let createSettled = false;
-      const cleanupCreateListeners = () => {
-        s.off('CREATE_ROOM_SUCCESS', onCreateSuccess);
-        s.off('ERROR', onCreateError);
-      };
-
-      const createTimer = setTimeout(() => {
-        if (createSettled) return;
-        createSettled = true;
-        cleanupCreateListeners();
-        if (!getRoomState()) {
-          disconnectSocket(false);
-        }
-        sendResponse({ success: false, error: 'ERR_SERVER_TIMEOUT', code: 'ERR_SERVER_TIMEOUT' });
-      }, 6000);
-
-      const onCreateSuccess = (res: any) => {
-        if (createSettled) return;
-        createSettled = true;
-        clearTimeout(createTimer);
-        cleanupCreateListeners();
-        const compositeCode = formatShareCode(mode, res.roomId, serverUrl);
-        const resolvedAllowGuestControl = Boolean(res.data?.allowGuestControl) || defaultAllowGuestControl;
-        if (defaultAllowGuestControl && !res.data?.allowGuestControl) {
-          s.emit('TOGGLE_PERMISSION', {
-            event: 'TOGGLE_PERMISSION',
-            roomId: res.roomId,
-            data: { allowGuestControl: true }
-          });
-        }
-        const now = Date.now();
-        const nextState: RoomStateInfo = {
-          roomId: res.roomId,
-          isHost: true,
-          allowGuestControl: resolvedAllowGuestControl,
-          serverUrl,
-          currentUrl: cleanUrl,
-          mode,
-          p2pStatus: undefined,
-          connectionStatus: 'CONNECTED',
-          connectedPeerCount: 1,
-          compositeCode,
-          resumeToken: res.data?.resumeToken,
-          lastActiveAt: now,
-          lastPlaybackActivityAt: now,
-          idleSince: now
-        };
-        setRoomState(nextState);
-        persistRoomSession(nextState);
-        syncKeepAliveAlarm(true);
-
-        broadcastToVideoTabs({
-          type: 'CS_ROOM_STATE_CHANGED',
-          payload: nextState
-        });
-
-        sendResponse({ success: true, compositeCode, roomId: res.roomId, roomState: nextState });
-      };
-
-      const onCreateError = (err: any) => {
-        if (createSettled) return;
-        createSettled = true;
-        clearTimeout(createTimer);
-        cleanupCreateListeners();
-        if (!getRoomState()) {
-          disconnectSocket(false);
-        }
-        const code = err?.code || 'ERR_UNKNOWN';
-        sendResponse({ success: false, error: code, code });
-      };
-
-      s.once('CREATE_ROOM_SUCCESS', onCreateSuccess);
-      s.once('ERROR', onCreateError);
-    })
-    .catch((err) => {
-      console.warn('[Background] BG_CREATE_ROOM 失敗:', sanitizeLog(err?.message || err));
-      sendResponse({ success: false, error: err?.message || 'ERR_SERVER_UNREACHABLE', code: err?.message || 'ERR_SERVER_UNREACHABLE' });
-    });
-}
-
-function handleJoinRoom(payload: any, sendResponse: (res: any) => void): void {
-  const rawInput = payload?.shareCode ? String(payload.shareCode).trim() : '';
-  const fallbackMode: ConnectionMode = payload?.mode || 'P2P';
-  const parsed = parseConnectionCode(rawInput, fallbackMode, DEFAULT_SERVER_URL);
-  const { roomId, serverUrl, mode } = parsed;
-  const userId = getUserId();
-
-  if (!roomId) {
-    sendResponse({ success: false, error: 'ERR_INVALID_CODE', code: 'ERR_INVALID_CODE' });
-    return;
-  }
-
-  if (mode === 'P2P') {
-    sendOffscreenMessage({
-      type: 'OFFSCREEN_PEER_JOIN_ROOM',
-      payload: { roomId, userId }
-    } as ExtensionMessage)
-      .then((res) => {
-        if (res?.success) {
-          const existingState = getRoomState();
-          // 若在回調抵達前已收到核准訊號，避免被覆蓋為 awaitingApproval: true
-          if (!existingState || existingState.p2pStatus !== 'CONNECTED') {
-            const nextState: RoomStateInfo = {
-              roomId: res.roomId,
-              isHost: false,
-              allowGuestControl: false,
-              serverUrl: 'P2P',
-              mode: 'P2P',
-              p2pStatus: 'CONNECTING',
-              connectionStatus: 'CONNECTED',
-              guestAwaitingApproval: true,
-              connectedPeerCount: 1,
-              compositeCode: formatShareCode('P2P', res.roomId)
-            };
-            setRoomState(nextState);
-            persistRoomSession(nextState);
-          }
-          syncKeepAliveAlarm(true);
-          const latestState = getRoomState();
-          broadcastToVideoTabs({
-            type: 'CS_ROOM_STATE_CHANGED',
-            payload: latestState
-          });
-          sendResponse({ success: true, roomId: res.roomId, roomState: latestState });
-        } else {
-          const errCode = res?.error || 'ERR_P2P_SIGNAL_FAILED';
-          sendResponse({ success: false, error: errCode, code: errCode });
-        }
-      })
-      .catch((err) => {
-        sendResponse({ success: false, error: err?.message || 'ERR_P2P_SIGNAL_FAILED', code: 'ERR_P2P_SIGNAL_FAILED' });
-      });
-    return;
-  }
-
-  initSocketConnection(serverUrl)
-    .then((s) => {
-      const existingState = getRoomState();
-      s.emit('JOIN_ROOM', {
-        event: 'JOIN_ROOM',
-        roomId,
-        data: {
-          userId,
-          mode,
-          language: payload?.language,
-          resumeToken: existingState?.roomId === roomId ? existingState.resumeToken : undefined
-        }
-      });
-
-      let joinSettled = false;
-      const cleanupJoinListeners = () => {
-        s.off('JOIN_ROOM_SUCCESS', onJoinSuccess);
-        s.off('ERROR', onJoinError);
-      };
-
-      const joinTimer = setTimeout(() => {
-        if (joinSettled) return;
-        joinSettled = true;
-        cleanupJoinListeners();
-        if (!getRoomState()) {
-          disconnectSocket(false);
-        }
-        sendResponse({ success: false, error: 'ERR_SERVER_TIMEOUT', code: 'ERR_SERVER_TIMEOUT' });
-      }, 6000);
-
-      const onJoinSuccess = (res: any) => {
-        if (joinSettled) return;
-        joinSettled = true;
-        clearTimeout(joinTimer);
-        cleanupJoinListeners();
-        const actualMode: ConnectionMode = res.data?.mode || mode;
-        const now = Date.now();
-
-        const nextState: RoomStateInfo = {
-          roomId: res.roomId,
-          isHost: res.data?.isHost ?? false,
-          allowGuestControl: Boolean(res.data?.allowGuestControl),
-          serverUrl,
-          currentUrl: getCanonicalVideoUrl(res.data?.currentUrl),
-          mode: actualMode,
-          p2pStatus: undefined,
-          connectionStatus: 'CONNECTED',
-          connectedPeerCount: 0,
-          compositeCode: formatShareCode(actualMode, res.roomId, serverUrl),
-          resumeToken: res.data?.resumeToken,
-          lastActiveAt: now,
-          lastPlaybackActivityAt: now
-        };
-        setRoomState(nextState);
-        persistRoomSession(nextState);
-        syncKeepAliveAlarm(true);
-
-        if (!nextState.isHost && nextState.currentUrl) {
-          verifyAndRedirect(nextState.currentUrl);
-        }
-
-        broadcastToVideoTabs({
-          type: 'CS_ROOM_STATE_CHANGED',
-          payload: nextState
-        });
-
-        sendResponse({ success: true, roomId: res.roomId, roomState: nextState });
-      };
-
-      const onJoinError = (err: any) => {
-        if (joinSettled) return;
-        joinSettled = true;
-        clearTimeout(joinTimer);
-        cleanupJoinListeners();
-        if (!getRoomState()) {
-          disconnectSocket(false);
-        }
-        const code = err?.code || 'ERR_ROOM_NOT_FOUND';
-        sendResponse({ success: false, error: code, code });
-      };
-
-      s.once('JOIN_ROOM_SUCCESS', onJoinSuccess);
-      s.once('ERROR', onJoinError);
-    })
-    .catch((err) => {
-      sendResponse({ success: false, error: err?.message || 'ERR_SERVER_UNREACHABLE', code: 'ERR_SERVER_UNREACHABLE' });
-    });
-}
-
-function handleOffscreenDataReceived(syncData: any): void {
-  if (!syncData || typeof syncData !== 'object') return;
-  const currentRoomState = getRoomState();
-
-  // 房主端二重防禦：若房主已關閉觀眾控制，且為播放操作，直接忽略
-  if (currentRoomState?.isHost && !currentRoomState.allowGuestControl && syncData.action) {
-    console.warn('[Background Security Drop] 房主已關閉觀眾操作，忽略 DataChannel 傳入的播放操作');
-    return;
-  }
-
-  // 觀眾端不可發起 REDIRECT_ROOM 或 TOGGLE_PERMISSION
-  if (currentRoomState?.isHost && (syncData.type === 'REDIRECT_ROOM' || syncData.type === 'TOGGLE_PERMISSION')) {
-    console.warn('[Background Security Drop] 拒絕處理 DataChannel 傳入之偽造特權指令:', sanitizeLog(syncData.type));
-    return;
-  }
-
-  if (syncData.action) {
-    const validated = validateSyncData(syncData, !currentRoomState?.isHost);
-    if (!validated) {
-      console.warn('[Background Security Drop] 捨棄校驗失敗的 DataChannel 播放同步封包');
-      return;
-    }
-    if (validated.action !== 'HEARTBEAT' || validated.paused === false) {
-      touchRoomPlaybackActivity(currentRoomState);
-    } else {
-      touchRoomSessionActivity(currentRoomState);
-    }
-    // 觀眾端若收到合法房主心跳或初始無目標頁之有效 videoUrl，自動校準房間 currentUrl 並同步 Popup
-    if (
-      currentRoomState &&
-      !currentRoomState.isHost &&
-      validated.videoUrl &&
-      isUrlAllowed(validated.videoUrl) &&
-      !isNonVideoBrowsePage(validated.videoUrl) &&
-      (validated.action === 'HEARTBEAT' ||
-        !currentRoomState.currentUrl ||
-        isNonVideoBrowsePage(currentRoomState.currentUrl))
-    ) {
-      if (getVideoIdentifier(currentRoomState.currentUrl) !== getVideoIdentifier(validated.videoUrl)) {
-        currentRoomState.currentUrl = validated.videoUrl;
-        persistRoomSession(currentRoomState);
-        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          chrome.runtime
-            .sendMessage({
-              type: 'CS_ROOM_STATE_CHANGED',
-              payload: currentRoomState
-            })
-            .catch(() => {});
-        }
-      }
-    }
-    broadcastToVideoTabs({
-      type: 'CS_SYNC_RECEIVED',
-      payload: { data: validated }
-    });
-  } else if (syncData.type === 'REDIRECT_ROOM') {
-    const cleanTarget = getCanonicalVideoUrl(syncData.targetUrl);
-    if (!isUrlAllowed(cleanTarget)) {
-      verifyAndRedirect(cleanTarget);
-      return;
-    }
-    if (currentRoomState) {
-      currentRoomState.currentUrl = cleanTarget;
-      touchRoomPlaybackActivity(currentRoomState);
-      persistRoomSession(currentRoomState);
-    }
-    verifyAndRedirect(cleanTarget);
-    broadcastRoomState(currentRoomState);
-  } else if (syncData.type === 'TOGGLE_PERMISSION') {
-    const allow = Boolean(syncData.allowGuestControl);
-    if (currentRoomState) {
-      currentRoomState.allowGuestControl = allow;
-      persistRoomSession(currentRoomState);
-      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        chrome.runtime
-          .sendMessage({
-            type: 'CS_ROOM_STATE_CHANGED',
-            payload: currentRoomState
-          })
-          .catch(() => {});
-      }
-    }
-    broadcastToVideoTabs({
-      type: 'CS_PERMISSION_UPDATED',
-      payload: { allowGuestControl: allow }
-    });
-  } else if (syncData.type === 'SYNC_SEQ_ACK' && typeof syncData.seq === 'number') {
-    broadcastToVideoTabs({
-      type: 'CS_SYNC_SEQ_ACK',
-      payload: syncData
-    });
-  } else if (syncData.type === 'REQUEST_INIT_SYNC') {
-    if (currentRoomState?.isHost) {
-      broadcastToVideoTabs({
-        type: 'CS_REQUEST_CURRENT_STATE',
-        payload: {
-          targetGuestSocketId: syncData.requesterPeerId
-        }
-      });
-    }
-  }
-}
-
 // ----------------------------------------------------
-// Message 監聽器 (來自 Popup, Content Script 與 Offscreen)
+// Message 監聽器 (統一委派至 RoomCoordinator 與傳輸層，零模式分支複製)
 // ----------------------------------------------------
 if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
   chrome.runtime.onMessage.addListener((request: ExtensionMessage, sender, sendResponse) => {
@@ -567,12 +141,23 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
     switch (type) {
       case 'BG_CREATE_ROOM': {
-        hydrateBackgroundSession().then(() => handleCreateRoom(payload, sendResponse));
+        hydrateBackgroundSession()
+          .then(() => roomCoordinator.createRoom(payload))
+          .then((res) => sendResponse(res))
+          .catch((err) => {
+            console.warn('[Background] BG_CREATE_ROOM 失敗:', sanitizeLog(err?.message || err));
+            sendResponse({ success: false, error: err?.message || 'ERR_UNKNOWN', code: err?.message || 'ERR_UNKNOWN' });
+          });
         return true;
       }
 
       case 'BG_JOIN_ROOM': {
-        hydrateBackgroundSession().then(() => handleJoinRoom(payload, sendResponse));
+        hydrateBackgroundSession()
+          .then(() => roomCoordinator.joinRoom(payload))
+          .then((res) => sendResponse(res))
+          .catch((err) => {
+            sendResponse({ success: false, error: err?.message || 'ERR_UNKNOWN', code: err?.message || 'ERR_UNKNOWN' });
+          });
         return true;
       }
 
@@ -582,62 +167,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
         if (!syncData) break;
 
         hydrateBackgroundSession().then(() => {
-          const room = getRoomState();
-          if (!room) {
-            console.warn('[Background] BG_SYNC_STATE 捨棄：尚未加入房間或工作階段已丟失');
-            return;
-          }
-          if (syncData.action !== 'HEARTBEAT' || syncData.paused === false) {
-            touchRoomPlaybackActivity(room);
-          } else {
-            touchRoomSessionActivity(room);
-          }
-
-          if (
-            room.isHost &&
-            (!room.currentUrl || isNonVideoBrowsePage(room.currentUrl)) &&
-            sender.tab?.url &&
-            !isNonVideoBrowsePage(sender.tab.url)
-          ) {
-            room.currentUrl = getCanonicalVideoUrl(sender.tab.url);
-            persistRoomSession(room);
-            broadcastRoomState(room);
-          }
-
-          if (sender.tab?.url && !isNonVideoBrowsePage(sender.tab.url) && !syncData.videoUrl) {
-            syncData.videoUrl = getCanonicalVideoUrl(sender.tab.url);
-          }
-
-          if (sender.tab?.url && room.currentUrl && !isNonVideoBrowsePage(room.currentUrl)) {
-            const senderVideoId = getVideoIdentifier(sender.tab.url);
-            const roomVideoId = getVideoIdentifier(room.currentUrl);
-            if (senderVideoId && roomVideoId && senderVideoId !== roomVideoId) {
-              if (!(room.isHost && sender.tab.active && !isNonVideoBrowsePage(sender.tab.url))) {
-                console.log(`[Background] 捨棄來自非當前房間目標影片分頁的同步事件 (${sanitizeLog(sender.tab.url)})`);
-                return;
-              }
-            }
-          }
-
-          if (room.mode === 'P2P') {
-            chrome.runtime
-              .sendMessage({
-                type: 'OFFSCREEN_SEND_DATA',
-                payload: syncData,
-                targetPeerId: targetGuestSocketId
-              } as ExtensionMessage)
-              .catch(() => {});
-          } else {
-            const socket = getSocket();
-            if (socket) {
-              socket.emit('SYNC_STATE', {
-                event: 'SYNC_STATE',
-                roomId: room.roomId,
-                targetGuestSocketId,
-                data: syncData
-              });
-            }
-          }
+          roomCoordinator.syncState(syncData, sender.tab, targetGuestSocketId);
         });
         break;
       }
@@ -649,50 +179,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
           return true;
         }
         hydrateBackgroundSession().then(() => {
-          const currentRoomState = getRoomState();
-          if (currentRoomState && currentRoomState.isHost) {
-            const cleanTarget = getCanonicalVideoUrl(rawTargetUrl);
-            if (!isUrlAllowed(cleanTarget)) {
-              verifyAndRedirect(cleanTarget);
-              sendResponse({ success: false, error: 'ERR_UNAUTHORIZED_URL', code: 'ERR_UNAUTHORIZED_URL' });
-              return;
-            }
-            currentRoomState.currentUrl = cleanTarget;
-            touchRoomPlaybackActivity(currentRoomState);
-            persistRoomSession(currentRoomState);
-            verifyAndRedirect(cleanTarget);
-            broadcastToVideoTabs({
-              type: 'CS_ROOM_STATE_CHANGED',
-              payload: currentRoomState
-            });
-
-            if (currentRoomState.mode === 'P2P') {
-              chrome.runtime
-                .sendMessage({
-                  type: 'OFFSCREEN_SEND_DATA',
-                  payload: {
-                    type: 'REDIRECT_ROOM',
-                    targetUrl: cleanTarget
-                  }
-                } as ExtensionMessage)
-                .catch(() => {});
-            }
-
-            const socket = getSocket();
-            if (socket) {
-              socket.emit('REDIRECT_ROOM', {
-                event: 'REDIRECT_ROOM',
-                roomId: currentRoomState.roomId,
-                data: {
-                  targetUrl: cleanTarget,
-                  allowUniversal: getCandidatesUnlocked()
-                }
-              });
-            }
-            sendResponse({ success: true });
-          } else {
-            sendResponse({ success: false, error: 'ERR_HOST_ONLY', code: 'ERR_HOST_ONLY' });
+          const res = roomCoordinator.redirectRoom(rawTargetUrl);
+          if (res.success && typeof sender.tab?.id === 'number') {
+            void clearPlaylistIntent(sender.tab.id);
           }
+          sendResponse(res);
         });
         return true;
       }
@@ -723,48 +214,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
       case 'BG_TOGGLE_PERMISSION': {
         hydrateBackgroundSession().then(() => {
-          const currentRoomState = getRoomState();
-          if (currentRoomState && currentRoomState.isHost) {
-            currentRoomState.allowGuestControl = Boolean(payload?.allowGuestControl);
-            persistRoomSession(currentRoomState);
-            broadcastToVideoTabs({
-              type: 'CS_PERMISSION_UPDATED',
-              payload: { allowGuestControl: currentRoomState.allowGuestControl }
-            });
-
-            if (currentRoomState.mode === 'P2P') {
-              chrome.runtime
-                .sendMessage({
-                  type: 'OFFSCREEN_UPDATE_PERMISSION',
-                  payload: { allowGuestControl: currentRoomState.allowGuestControl }
-                } as ExtensionMessage)
-                .catch(() => {});
-
-              if (currentRoomState.p2pStatus === 'CONNECTED') {
-                chrome.runtime
-                  .sendMessage({
-                    type: 'OFFSCREEN_SEND_DATA',
-                    payload: {
-                      type: 'TOGGLE_PERMISSION',
-                      allowGuestControl: currentRoomState.allowGuestControl
-                    }
-                  } as ExtensionMessage)
-                  .catch(() => {});
-              }
-            }
-
-            const socket = getSocket();
-            if (socket) {
-              socket.emit('TOGGLE_PERMISSION', {
-                event: 'TOGGLE_PERMISSION',
-                roomId: currentRoomState.roomId,
-                data: { allowGuestControl: currentRoomState.allowGuestControl }
-              });
-            }
-            sendResponse({ success: true });
-          } else {
-            sendResponse({ success: false, error: 'ERR_HOST_ONLY', code: 'ERR_HOST_ONLY' });
-          }
+          sendResponse(roomCoordinator.togglePermission(Boolean(payload?.allowGuestControl)));
         });
         return true;
       }
@@ -776,131 +226,83 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       }
 
       case 'BG_APPROVE_JOIN_REQUEST': {
-        hydrateBackgroundSession().then(() => {
-          const currentRoomState = getRoomState();
-          sendOffscreenMessage({
-            type: 'OFFSCREEN_APPROVE_JOIN_REQUEST',
-            payload: {
-              requestId: payload.requestId,
-              hostCurrentUrl: currentRoomState?.currentUrl
-            }
-          } as ExtensionMessage).then(() => {
-            const latestRoom = getRoomState();
-            if (latestRoom?.pendingJoinRequests) {
-              latestRoom.pendingJoinRequests = latestRoom.pendingJoinRequests.filter(
-                (r) => r.requestId !== payload.requestId
-              );
-              persistRoomSession(latestRoom);
-              syncJoinRequestBadge(latestRoom.pendingJoinRequests);
-              broadcastRoomState(latestRoom);
-            }
-            // 房主核准觀眾後，分階段延遲主動推播當前影片時間與播放狀態，兼顧已就緒與導航載入中之觀眾對齊
-            for (const delay of [600, 1800]) {
-              setTimeout(() => {
-                if (getRoomState()?.isHost) {
-                  broadcastToVideoTabs({
-                    type: 'CS_REQUEST_CURRENT_STATE',
-                    payload: {}
-                  });
-                }
-              }, delay);
-            }
-            sendResponse({ success: true });
-          });
-        });
+        hydrateBackgroundSession()
+          .then(() => roomCoordinator.approveJoinRequest(payload.requestId))
+          .then(() => sendResponse({ success: true }))
+          .catch(() => sendResponse({ success: false }));
         return true;
       }
 
       case 'BG_REJECT_JOIN_REQUEST': {
-        hydrateBackgroundSession().then(() => {
-          sendOffscreenMessage({
-            type: 'OFFSCREEN_REJECT_JOIN_REQUEST',
-            payload: { requestId: payload.requestId }
-          } as ExtensionMessage).then(() => {
-            const latestRoom = getRoomState();
-            if (latestRoom?.pendingJoinRequests) {
-              latestRoom.pendingJoinRequests = latestRoom.pendingJoinRequests.filter(
-                (r) => r.requestId !== payload.requestId
-              );
-              persistRoomSession(latestRoom);
-              syncJoinRequestBadge(latestRoom.pendingJoinRequests);
-              broadcastRoomState(latestRoom);
-            }
-            sendResponse({ success: true });
-          });
-        });
+        hydrateBackgroundSession()
+          .then(() => roomCoordinator.rejectJoinRequest(payload.requestId))
+          .then(() => sendResponse({ success: true }))
+          .catch(() => sendResponse({ success: false }));
         return true;
       }
 
       case 'BG_REQUEST_INIT_SYNC': {
         hydrateBackgroundSession().then(() => {
-          const currentRoomState = getRoomState();
-          if (currentRoomState && !currentRoomState.isHost) {
-            if (currentRoomState.mode === 'P2P') {
-              chrome.runtime
-                .sendMessage({
-                  type: 'OFFSCREEN_SEND_DATA',
-                  payload: { type: 'REQUEST_INIT_SYNC' }
-                } as ExtensionMessage)
-                .catch(() => {});
-            } else {
-              const socket = getSocket();
-              if (socket && socket.connected) {
-                socket.emit('REQUEST_INIT_SYNC', {
-                  event: 'REQUEST_INIT_SYNC',
-                  roomId: currentRoomState.roomId
-                });
-              }
-            }
+          roomCoordinator.requestInitSync();
+          sendResponse({ success: true });
+        });
+        return true;
+      }
+
+      case 'BG_MARK_PLAYLIST_INTENT': {
+        const tabId = sender.tab?.id;
+        hydrateBackgroundSession().then(async () => {
+          const room = getRoomState();
+          if (!room || !room.isHost || typeof tabId !== 'number') {
+            sendResponse({ success: false });
+            return;
+          }
+          const timestamp = typeof payload?.timestamp === 'number' ? payload.timestamp : Date.now();
+          const source = sanitizeLog(payload?.source || 'Playlist Action', 80);
+          const hostname = sanitizeLog(payload?.hostname || '', 80);
+          const confirmedSupported = Boolean(payload?.confirmedSupported ?? true);
+          await savePlaylistIntent({
+            tabId,
+            roomId: room.roomId,
+            hostname,
+            source,
+            confirmedSupported,
+            timestamp
+          });
+          // 跨 Frame 同步（僅限非頂層子框架，如 Crunchyroll static.crunchyroll.com iframe -> 頂層 crunchyroll.com）
+          if (typeof sender.frameId === 'number' && sender.frameId !== 0 && typeof chrome !== 'undefined' && chrome.tabs?.sendMessage) {
+            chrome.tabs
+              .sendMessage(tabId, {
+                type: 'CS_PLAYLIST_INTENT_SYNCED',
+                payload: { timestamp, source, confirmedSupported }
+              })
+              .catch(() => {});
           }
           sendResponse({ success: true });
         });
         return true;
       }
 
-      case 'CS_JOIN_REQUESTS_UPDATED': {
-        const currentRoomState = getRoomState();
-        if (currentRoomState) {
-          const requests = payload?.pendingRequests || [];
-          currentRoomState.pendingJoinRequests = requests;
-          syncJoinRequestBadge(requests);
-          broadcastRoomState(currentRoomState);
-        }
+      case 'BG_CLEAR_PLAYLIST_INTENT': {
+        const tabId = sender.tab?.id;
+        void clearPlaylistIntent(tabId);
+        sendResponse({ success: true });
         break;
       }
 
       case 'GET_ROOM_STATE': {
         const tabUrl = sender.tab?.url;
+        const tabId = sender.tab?.id;
         hydrateBackgroundSession().then(async () => {
-          let roomState = getRoomState();
-          if (roomState) {
-            const isDisconnectedOrReconnecting =
-              roomState.connectionStatus === 'DISCONNECTED' || roomState.connectionStatus === 'RECONNECTING';
-            if (isDisconnectedOrReconnecting && isSessionStale(roomState)) {
-              console.log('[Background] GET_ROOM_STATE 偵測到逾時斷線工作階段 (>3 分鐘)，自動靜默重置');
-              disconnectSocket(false);
-              clearBadgeAndResetSession(true);
-              roomState = null;
-            } else if (roomState.mode === 'P2P') {
-              const canCheckOffscreen = Boolean((chrome as any)?.offscreen?.hasDocument);
-              const offscreenAlive = canCheckOffscreen ? await hasOffscreenDocument() : true;
-              if (
-                !offscreenAlive ||
-                roomState.p2pStatus === 'DISCONNECTED' ||
-                roomState.connectionStatus === 'DISCONNECTED' ||
-                isSessionStale(roomState)
-              ) {
-                console.log('[Background] GET_ROOM_STATE 偵測到 P2P 連線/Offscreen 已失效，自動靜默清房');
-                clearBadgeAndResetSession(true);
-                roomState = null;
-              }
-            }
-          }
+          const roomState = await roomCoordinator.verifyRoomHealth();
+          const pendingPlaylistIntent =
+            roomState && roomState.isHost ? await getValidPlaylistIntent(tabId, roomState.roomId, Date.now(), tabUrl) : null;
           sendResponse({
             roomState,
             userId: getUserId(),
             compositeCode: roomState?.compositeCode,
-            tabUrl
+            tabUrl,
+            pendingPlaylistIntent
           });
         });
         return true;
@@ -914,11 +316,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             return;
           }
           const rawConflict = payload as PlaybackConflictState;
-          const cleanHost = String(rawConflict.hostname || 'unknown')
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9.-]/g, '')
-            .slice(0, 80) || 'unknown';
+          const cleanHost =
+            String(rawConflict.hostname || 'unknown')
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9.-]/g, '')
+              .slice(0, 80) || 'unknown';
           const cleanPlatform = sanitizeLog(rawConflict.platformId || 'unknown', 32) || 'unknown';
           const sanitizedConflict: PlaybackConflictState = {
             detected: Boolean(rawConflict.detected),
@@ -1047,32 +450,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
       case 'BG_P2P_GUEST_APPROVED': {
         hydrateBackgroundSession().then(() => {
-          const currentRoomState = getRoomState();
-          if (currentRoomState) {
-            currentRoomState.p2pStatus = 'CONNECTED';
-            currentRoomState.guestAwaitingApproval = false;
-            currentRoomState.connectedPeerCount = payload?.memberCount || 2;
-            if (typeof payload?.allowGuestControl === 'boolean') {
-              currentRoomState.allowGuestControl = payload.allowGuestControl;
-            }
-            const prevUrl = currentRoomState.currentUrl;
-            if (payload?.hostCurrentUrl) {
-              const cleanHostUrl = getCanonicalVideoUrl(payload.hostCurrentUrl);
-              if (isUrlAllowed(cleanHostUrl)) {
-                currentRoomState.currentUrl = cleanHostUrl;
-              } else {
-                verifyAndRedirect(cleanHostUrl);
-              }
-            }
-            persistRoomSession(currentRoomState);
-            // 核心防轟炸：若網址未變更且已在 JOIN_ROOM_SUCCESS 階段校驗過，切勿重複執行 verifyAndRedirect 避免二次警報
-            if (!currentRoomState.isHost && currentRoomState.currentUrl) {
-              if (!prevUrl || prevUrl !== currentRoomState.currentUrl) {
-                verifyAndRedirect(currentRoomState.currentUrl);
-              }
-            }
-            broadcastRoomState(currentRoomState);
-          }
+          p2pTransport.handleOffscreenMessage(type, payload);
           sendResponse({ success: true });
         });
         return true;
@@ -1080,7 +458,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
       case 'CS_ROOM_STATE_CHANGED': {
         if (payload === null) {
-          clearBadgeAndResetSession(true);
+          void roomCoordinator.leaveRoom(false, true);
         } else if (payload) {
           const nextState: RoomStateInfo = {
             ...(getRoomState() || ({} as RoomStateInfo)),
@@ -1097,44 +475,40 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
         break;
       }
 
-      case 'OFFSCREEN_P2P_STATUS': {
-        const currentRoomState = getRoomState();
-        if (currentRoomState) {
-          if (currentRoomState.mode === 'P2P' && payload?.status === 'DISCONNECTED') {
-            recordDiagnosticEvent('SESSION', 'P2P_DISCONNECTED_AUTO_LEAVE', `roomId=${currentRoomState.roomId}`);
-            clearBadgeAndResetSession(true);
-            break;
-          }
-          const prevCount = currentRoomState.connectedPeerCount ?? 1;
-          currentRoomState.p2pStatus = payload.status;
-          currentRoomState.connectedPeerCount = payload.peerCount;
-          if (typeof payload.peerCount === 'number') {
-            if (payload.peerCount >= 2 && prevCount <= 1) {
-              currentRoomState.idleSince = undefined;
-              currentRoomState.lastPlaybackActivityAt = Date.now();
-            } else if (payload.peerCount <= 1 && prevCount >= 2 && !currentRoomState.idleSince) {
-              currentRoomState.idleSince = Date.now();
-            }
-          }
-          persistRoomSession(currentRoomState);
-          broadcastRoomState(currentRoomState);
-        }
-        break;
-      }
-
+      case 'CS_JOIN_REQUESTS_UPDATED':
+      case 'OFFSCREEN_P2P_STATUS':
       case 'OFFSCREEN_DATA_RECEIVED': {
-        handleOffscreenDataReceived(payload);
+        p2pTransport.handleOffscreenMessage(type, payload);
         break;
       }
     }
   });
 }
 
-// 監聽分頁載入完成：若處於 activeTab 通用模式且為外部網頁，安全嘗試注入 content.js；若已在房間內則主動推播房間狀態加速首連同步
+// 監聽分頁更新：
+// 1. SPA 網址切換 (changeInfo.url) 即時同步 parentTabUrl 給跨網域子框架（如 Crunchyroll Vilos iframe）
+// 2. 分頁載入完成 (status === 'complete') 處理通用模式注入與房間狀態推送
 if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    const activeRoom = getRoomState();
+    const allowCandidates = getCandidatesUnlocked();
+
+    if (
+      changeInfo.url &&
+      activeRoom &&
+      (isPlatformPermitted(changeInfo.url) || (allowCandidates && isUniversalSupportedUrl(changeInfo.url)))
+    ) {
+      chrome.tabs
+        .sendMessage(tabId, {
+          type: 'CS_PARENT_URL_UPDATED',
+          payload: { parentTabUrl: changeInfo.url },
+          parentTabUrl: changeInfo.url
+        })
+        .catch(() => {});
+    }
+
     if (changeInfo.status === 'complete' && tab?.url) {
-      if (getCandidatesUnlocked() && isUniversalSupportedUrl(tab.url) && !isPlatformPermitted(tab.url)) {
+      if (allowCandidates && isUniversalSupportedUrl(tab.url) && !isPlatformPermitted(tab.url)) {
         if (typeof (chrome as any).scripting !== 'undefined' && (chrome as any).scripting.executeScript) {
           (chrome as any).scripting
             .executeScript({
@@ -1150,8 +524,7 @@ if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
         }
       }
 
-      const activeRoom = getRoomState();
-      if (activeRoom && (isPlatformPermitted(tab.url) || (getCandidatesUnlocked() && isUniversalSupportedUrl(tab.url)))) {
+      if (activeRoom && (isPlatformPermitted(tab.url) || (allowCandidates && isUniversalSupportedUrl(tab.url)))) {
         setTimeout(() => {
           const latestRoom = getRoomState();
           if (latestRoom) {

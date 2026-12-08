@@ -1,14 +1,18 @@
 import { VideoPlatformAdapter } from './types';
-import { findGenericVideoElement, pickBestNonAdVideo } from './videoDomUtils';
+import { findGenericVideoElement, pickBestNonAdVideo, querySelectorAllDeep, querySelectorDeep } from './videoDomUtils';
 import {
   anime1Adapter,
   bahamutAdapter,
+  disneyAdapter,
   ensureAnime1SourceReady,
   findAnime1Video,
   findNetflixVideo,
   findNiconicoVideo,
+  findPrimeVideo,
+  isPrimeTrailerVideo,
   netflixAdapter,
   niconicoAdapter,
+  primeAdapter,
   youtubeAdapter
 } from './richAdapters';
 
@@ -16,9 +20,11 @@ interface DeclarativeAdapterSpec {
   id: string;
   hostnames: string[];
   videoSelector: string;
+  useDeepShadowDom?: boolean;
   playlistPathOrSearchCheck?: (loc: Location) => boolean;
   playlistDomSelector: string;
   playlistClickSelector: string;
+  playlistIgnoreSelector?: string;
   playlistClickLabel: string;
 }
 
@@ -26,14 +32,22 @@ function createSelectorAdapter(spec: DeclarativeAdapterSpec): VideoPlatformAdapt
   return {
     id: spec.id,
     hostnames: spec.hostnames,
-    findVideo: () =>
-      pickBestNonAdVideo(Array.from(document.querySelectorAll(spec.videoSelector)) as HTMLVideoElement[]) ||
-      findGenericVideoElement(),
+    findVideo: () => {
+      const nodes = spec.useDeepShadowDom
+        ? (querySelectorAllDeep(spec.videoSelector) as HTMLVideoElement[])
+        : (Array.from(document.querySelectorAll(spec.videoSelector)) as HTMLVideoElement[]);
+      return pickBestNonAdVideo(nodes) || findGenericVideoElement();
+    },
     isPlaylistSupported: (loc) => {
       if (spec.playlistPathOrSearchCheck?.(loc)) return true;
-      return Boolean(document.querySelector(spec.playlistDomSelector));
+      return Boolean(
+        spec.useDeepShadowDom
+          ? querySelectorDeep(spec.playlistDomSelector)
+          : document.querySelector(spec.playlistDomSelector)
+      );
     },
     playlistClickSelector: spec.playlistClickSelector,
+    playlistIgnoreSelector: spec.playlistIgnoreSelector,
     playlistClickLabel: spec.playlistClickLabel
   };
 }
@@ -44,18 +58,23 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
   niconicoAdapter,
   anime1Adapter,
   bahamutAdapter,
+  disneyAdapter,
+  primeAdapter,
   createSelectorAdapter({
     id: 'bilibili',
     hostnames: ['bilibili.com'],
     videoSelector: '.bpx-player-video-wrap video, .bilibili-player-video video',
     playlistPathOrSearchCheck: (loc) => {
       const p = loc.pathname.toLowerCase();
-      return p.includes('/bangumi/play/') || p.includes('/list/') || loc.search.includes('p=');
+      const params = new URLSearchParams(loc.search);
+      return p.includes('/bangumi/play/') || p.includes('/list/') || params.has('p') || params.has('P');
     },
     playlistDomSelector:
-      '#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list, .bpx-player-ctrl-btn-next, .squirtle-video-next',
+      '#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list, .bpx-player-ctrl-eplist, [class*="EpisodeVirtualList_"], .bpx-player-ctrl-btn-next, .squirtle-video-next',
     playlistClickSelector:
-      '.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .section-ep-wrapper li, #multi_page .cur-list li, .part-item, .video-pod__item, .pod-item, .video-sections-item',
+      '.bpx-player-ctrl-next, .bpx-player-ctrl-prev, .bpx-player-ctrl-eplist li, .bpx-player-ctrl-eplist-multi-menu-item, .bpx-player-ctrl-eplist-flat-item, .bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .squirtle-video-prev, .ep-item, a[href*="/bangumi/play/ep"], .section-ep-wrapper li, #multi_page .cur-list li, .multi-page-v1 .cur-list li, .part-item, .video-pod__item, .pod-item, .video-sections-item, .action-list-item, .multip-list-item, .multip-list-item-inner, .singlep-list-item-inner',
+    playlistIgnoreSelector:
+      '.rec-list .video-page-card-small, .next-play .video-page-card-small',
     playlistClickLabel: 'Bilibili Episode/Part Click'
   }),
   createSelectorAdapter({
@@ -80,34 +99,12 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     playlistClickLabel: 'Twitch Next/Collection Click'
   }),
   createSelectorAdapter({
-    id: 'disneyplus',
-    hostnames: ['disneyplus.com'],
-    videoSelector: 'video.btm-media-client, #video-player video, .hive-media-client-video, btm-media-player video, disney-web-player video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/series/'),
-    playlistDomSelector:
-      '[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode"], [aria-label*="下一集"], .up-next-card, [data-testid="episode-card"]',
-    playlistClickSelector:
-      '[data-testid*="next-episode"], [data-testid*="up-next"], .up-next-card, [aria-label*="Next Episode"], [aria-label*="下一集"]',
-    playlistClickLabel: 'Disney+ Next Episode Click'
-  }),
-  createSelectorAdapter({
-    id: 'primevideo',
-    hostnames: ['primevideo.com', 'amazon.com'],
-    videoSelector:
-      '#dv-web-player video, .atvwebplayersdk-video-surface video, .webPlayerSDKContainer video, .webPlayerElement video, .rendererContainer video, [data-testid="web-player"] video',
-    playlistDomSelector:
-      '[data-testid="next-episode-button"], .next-episode, [aria-label*="Next Episode"], [aria-label*="下一集"], .dv-player-next-episode, .nextUpCard',
-    playlistClickSelector:
-      '[data-testid="next-episode-button"], .next-episode, [aria-label*="Next Episode"], [aria-label*="下一集"], .nextUpCard',
-    playlistClickLabel: 'Prime Video Next Episode Click'
-  }),
-  createSelectorAdapter({
     id: 'myvideo',
     hostnames: ['myvideo.net.tw'],
     videoSelector: '#video_player_html5_api, #playerContainer video, video.vjs-tech',
     playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/details/3/'),
     playlistDomSelector: '.episode-item, .episode_list, .drama-episode, .season-list, [data-testid="next-episode"]',
-    playlistClickSelector: '.episode-item, .drama-episode, .season-list a, .episode_list a',
+    playlistClickSelector: '.episode-item, .drama-episode, .season-list a, .episode_list a, [data-testid="next-episode"]',
     playlistClickLabel: 'MyVideo Episode Click'
   }),
   createSelectorAdapter({
@@ -132,8 +129,10 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     hostnames: ['crunchyroll.com'],
     videoSelector: 'video#player0, #player0 video, .video-player video, #vilos video',
     playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/watch/'),
-    playlistDomSelector: '[data-t="next-episode-btn"], .playable-card, [data-t="episode-card"], .next-episode-btn',
-    playlistClickSelector: '[data-t="next-episode-btn"], .playable-card, [data-t="episode-card"], .next-episode-btn',
+    playlistDomSelector:
+      '[data-t="next-episode-btn"], [data-testid*="next_episode" i], [data-testid*="next-episode" i], [aria-label*="Next Episode" i], [aria-label*="下一集"], .playable-card, [data-t="episode-card"], .next-episode-btn',
+    playlistClickSelector:
+      '[data-t="next-episode-btn"], [data-testid*="next_episode" i], [data-testid*="next-episode" i], [aria-label*="Next Episode" i], [aria-label*="下一集"], .playable-card, [data-t="episode-card"], .next-episode-btn',
     playlistClickLabel: 'Crunchyroll Next/Episode Click'
   }),
   createSelectorAdapter({
@@ -154,9 +153,9 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
       return p.includes('/video/watch/') || p.includes('/player/');
     },
     playlistDomSelector:
-      '[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode"], [aria-label*="下一集"]',
+      '[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode" i], [aria-label*="下一集"]',
     playlistClickSelector:
-      '[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode"], [aria-label*="下一集"]',
+      '[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode" i], [aria-label*="下一集"]',
     playlistClickLabel: 'Max Next Episode Click'
   }),
   createSelectorAdapter({
@@ -171,21 +170,25 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     id: 'appletv',
     hostnames: ['tv.apple.com'],
     videoSelector: 'amp-video-player video, apple-tv-plus-player video',
+    useDeepShadowDom: true,
     playlistPathOrSearchCheck: (loc) => {
       const p = loc.pathname.toLowerCase();
-      return p.includes('/episode/') || p.includes('umc.cmc.');
+      return p.includes('/episode/') || new URLSearchParams(loc.search).has('episodeId');
     },
     playlistDomSelector:
-      '[data-testid*="next-episode"], .upstream-next-item, [aria-label*="Next Episode"], [aria-label*="下一集"]',
+      '[data-testid*="next-episode"], .upstream-next-item, [aria-label*="Next Episode" i], [aria-label*="下一集"]',
     playlistClickSelector:
-      '[data-testid*="next-episode"], .upstream-next-item, [aria-label*="Next Episode"], [aria-label*="下一集"]',
+      '[data-testid*="next-episode"], .upstream-next-item, [aria-label*="Next Episode" i], [aria-label*="下一集"]',
     playlistClickLabel: 'Apple TV+ Next Episode Click'
   }),
   createSelectorAdapter({
     id: 'catchplay',
     hostnames: ['catchplay.com'],
     videoSelector: '.video-js video, video.vjs-tech, #player video, .player-container video',
-    playlistPathOrSearchCheck: (loc) => loc.search.includes('ep=') || loc.search.includes('episode='),
+    playlistPathOrSearchCheck: (loc) => {
+      const params = new URLSearchParams(loc.search);
+      return params.has('ep') || params.has('episode');
+    },
     playlistDomSelector:
       '.episode-item, .next-episode, [class*="episode" i], [aria-label*="Next" i], [aria-label*="下一集"]',
     playlistClickSelector:
@@ -207,7 +210,9 @@ export {
   ensureAnime1SourceReady,
   findAnime1Video,
   findNetflixVideo,
-  findNiconicoVideo
+  findNiconicoVideo,
+  findPrimeVideo,
+  isPrimeTrailerVideo
 };
 export * from './types';
 export * from './videoDomUtils';

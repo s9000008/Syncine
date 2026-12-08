@@ -336,8 +336,9 @@ io.on('connection', (socket: Socket) => {
   // 1. 建立房間
   registerSafeHandler<CreateRoomReq>(socket, 'CREATE_ROOM', (payload) => {
     const { userId, currentUrl, isSelfHosted, mode, language } = payload?.data || {};
+    const allowUniversal = Boolean((payload?.data as any)?.allowUniversal);
     const candidateUrl = typeof currentUrl === 'string' && currentUrl.trim() ? getCanonicalVideoUrl(currentUrl) : '';
-    const cleanUrl = candidateUrl && isServerUrlAllowed(candidateUrl, Boolean((payload?.data as any)?.allowUniversal)) ? candidateUrl : '';
+    const cleanUrl = candidateUrl && isServerUrlAllowed(candidateUrl, allowUniversal) ? candidateUrl : '';
     cleanupPreviousSocketRoom();
 
     const sanitizedLang = sanitizeBcp47Lang(language);
@@ -354,7 +355,8 @@ io.on('connection', (socket: Socket) => {
       isSelfHosted ?? false,
       mode ?? 'DEFAULT',
       sanitizedLang,
-      Boolean((payload?.data as any)?.allowGuestControl)
+      Boolean((payload?.data as any)?.allowGuestControl),
+      allowUniversal
     );
 
     clearIdleSocketTimer(socket.id);
@@ -619,13 +621,13 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
-    // 規格 BS-10：房主於非影片頁建房後開播時，自動將合法影片網址回寫至伺服器房間 currentUrl
+    // 規格 BS-10 / BS-13：房主於非影片頁建房後開播時，依建房 allowUniversal 權限自動將合法影片網址回寫至伺服器房間 currentUrl
     if (
       isHost &&
       validatedData.videoUrl &&
       !isNonVideoBrowsePage(validatedData.videoUrl) &&
       (!actualRoom.currentUrl || isNonVideoBrowsePage(actualRoom.currentUrl)) &&
-      isServerUrlAllowed(validatedData.videoUrl, false)
+      isServerUrlAllowed(validatedData.videoUrl, Boolean(actualRoom.allowUniversal))
     ) {
       actualRoom.currentUrl = validatedData.videoUrl;
       logEvent('info', 'ROOM_URL_SYNC', {

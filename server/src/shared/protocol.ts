@@ -2,6 +2,15 @@
  * Syncine 前後端共用通訊協定、網址標準化與執行期 Payload 驗證 (Single Source of Truth)
  */
 
+import { PLATFORM_REGISTRY, TWITCH_EXCLUDED_PATHS } from './platforms';
+export {
+  applySyncSequence,
+  type SyncSequenceAction,
+  type SyncSequenceState,
+  type ApplySyncSequenceInput,
+  type ApplySyncSequenceResult
+} from './syncSequencer';
+
 export type ConnectionMode = 'DEFAULT' | 'CUSTOM_IP' | 'P2P';
 
 export type DetectedShareCodeType = 'P2P' | 'DEFAULT' | 'CUSTOM_IP' | 'LEGACY_RAW' | 'LEGACY_COMPOSITE';
@@ -124,6 +133,7 @@ export interface RoomState {
   hostLanguage?: string;
   currentUrl: string;
   allowGuestControl: boolean;
+  allowUniversal?: boolean;
   isSelfHosted: boolean;
   mode: ConnectionMode;
   stateSeq: number;
@@ -261,6 +271,10 @@ export interface ExtensionMessage {
     | 'GET_DIAGNOSTIC_REPORT'
     | 'BG_PLAYBACK_CONFLICT_DETECTED'
     | 'BG_DISMISS_PLAYBACK_CONFLICT'
+    | 'BG_MARK_PLAYLIST_INTENT'
+    | 'BG_CLEAR_PLAYLIST_INTENT'
+    | 'CS_PLAYLIST_INTENT_SYNCED'
+    | 'CS_PARENT_URL_UPDATED'
     | 'OFFSCREEN_GET_DIAGNOSTIC';
   payload?: any;
   targetPeerId?: string;
@@ -436,6 +450,27 @@ function extractPrimeVideoId(url: URL): string | null {
   return null;
 }
 
+function extractBilibiliTarget(
+  url: URL
+): { kind: 'video'; vid: string; part: string | null } | { kind: 'bangumi'; ep: string } | null {
+  const normalizedPath = url.pathname.replace(/^\/[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?(?=\/)/, '');
+  const match = normalizedPath.match(/\/(BV[a-zA-Z0-9]+|av[0-9]+)/i);
+  const rawBvidParam = normalizedPath.toLowerCase().startsWith('/list/') ? url.searchParams.get('bvid') : null;
+  const bvidParam = rawBvidParam && /^(BV[a-zA-Z0-9]+|av[0-9]+)$/i.test(rawBvidParam) ? rawBvidParam : null;
+  const vid = (match && match[1]) || bvidParam;
+  if (vid) {
+    const rawP = (url.searchParams.get('p') ?? url.searchParams.get('P') ?? '').trim();
+    const parsedP = /^\d+$/.test(rawP) ? parseInt(rawP, 10) : NaN;
+    const part = Number.isFinite(parsedP) && parsedP > 1 ? String(parsedP) : null;
+    return { kind: 'video', vid, part };
+  }
+  const epMatch = normalizedPath.match(/\/bangumi\/play\/(ep[0-9]+|ss[0-9]+)/i);
+  if (epMatch && epMatch[1]) {
+    return { kind: 'bangumi', ep: epMatch[1].toLowerCase() };
+  }
+  return null;
+}
+
 export function getVideoIdentifier(rawUrl?: string): string | null {
   if (!rawUrl) return null;
   try {
@@ -455,16 +490,12 @@ export function getVideoIdentifier(rawUrl?: string): string | null {
     }
 
     if (url.hostname.includes('bilibili.com')) {
-      const match = url.pathname.match(/\/(BV[a-zA-Z0-9]+|av[0-9]+)/i);
-      const bvidParam = url.pathname.toLowerCase().startsWith('/list/') ? url.searchParams.get('bvid') : null;
-      const vid = (match && match[1]) || bvidParam;
-      if (vid) {
-        const p = url.searchParams.get('p');
-        return p && p !== '1' ? `bili:${vid}?p=${p}` : `bili:${vid}`;
+      const target = extractBilibiliTarget(url);
+      if (target?.kind === 'video') {
+        return target.part ? `bili:${target.vid}?p=${target.part}` : `bili:${target.vid}`;
       }
-      const epMatch = url.pathname.match(/\/bangumi\/play\/(ep[0-9]+|ss[0-9]+)/i);
-      if (epMatch && epMatch[1]) {
-        return `bili:${epMatch[1].toLowerCase()}`;
+      if (target?.kind === 'bangumi') {
+        return `bili:${target.ep}`;
       }
     }
 
@@ -526,7 +557,7 @@ export function getVideoIdentifier(rawUrl?: string): string | null {
         return `twitch:clip:${clipMatch[1]}`;
       }
       const channelMatch = url.pathname.match(/^\/([a-zA-Z0-9_]{3,25})\/?$/);
-      if (channelMatch && channelMatch[1] && !['directory', 'p', 'settings', 'search', 'videos'].includes(channelMatch[1].toLowerCase())) {
+      if (channelMatch && channelMatch[1] && !TWITCH_EXCLUDED_PATHS.includes(channelMatch[1].toLowerCase())) {
         return `twitch:channel:${channelMatch[1].toLowerCase()}`;
       }
     }
@@ -568,7 +599,7 @@ export function getVideoIdentifier(rawUrl?: string): string | null {
     }
 
     if (url.hostname.includes('kktv.me')) {
-      const match = url.pathname.match(/\/play\/([a-zA-Z0-9]+)/);
+      const match = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)/);
       if (match && match[1]) {
         return `kktv:${match[1]}`;
       }
@@ -590,40 +621,51 @@ export function getVideoIdentifier(rawUrl?: string): string | null {
         return ep ? `friday:${type}:${id}?episode=${ep}` : `friday:${type}:${id}`;
       }
       if (url.pathname.includes('/player')) {
-        const pid = url.searchParams.get('id') || url.searchParams.get('contentId') || url.searchParams.get('streamingId');
+        const pathPidMatch = url.pathname.match(/\/player\/([a-zA-Z0-9_-]+)/);
+        const pid =
+          (pathPidMatch && pathPidMatch[1]) ||
+          url.searchParams.get('id') ||
+          url.searchParams.get('sn') ||
+          url.searchParams.get('contentId') ||
+          url.searchParams.get('streamingId');
         const ep = url.searchParams.get('episode');
         if (pid) return ep ? `friday:player:${pid}?episode=${ep}` : `friday:player:${pid}`;
       }
     }
 
     if (url.hostname.includes('max.com') || url.hostname.includes('hbomax.com')) {
-      const match = url.pathname.match(/\/(?:video\/watch|player|watch)\/([a-zA-Z0-9_-]+)/);
+      const match = url.pathname.match(/\/(?:video\/watch|player|watch)\/([a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?)/);
       if (match && match[1]) {
         return `max:${match[1]}`;
       }
     }
 
     if (url.hostname.includes('iq.com')) {
-      const match = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)/);
+      const match = url.pathname.match(/\/play\/([^/?#]+)/);
       if (match && match[1]) {
-        return `iqiyi:${match[1]}`;
+        const seg = match[1].replace(/\/+$/, '');
+        const tailId = seg.match(/-([a-zA-Z0-9]{8,})$/);
+        return tailId && tailId[1] ? `iqiyi:${tailId[1]}` : `iqiyi:${seg}`;
       }
     }
     if (url.hostname.includes('iqiyi.com')) {
-      const match = url.pathname.match(/\/[va]_([a-zA-Z0-9]+)\.html/);
-      if (match && match[1]) {
-        return `iqiyi:${match[1]}`;
+      const match = url.pathname.match(/\/([va])_([a-zA-Z0-9]+)\.html/);
+      if (match && match[1] && match[2]) {
+        return match[1] === 'a' ? `iqiyi:a_${match[2]}` : `iqiyi:${match[2]}`;
       }
     }
 
     if (url.hostname.includes('tv.apple.com')) {
+      const epId = url.searchParams.get('episodeId');
       const umcMatch = url.pathname.match(/(umc\.cmc\.[a-zA-Z0-9]+)/i);
       if (umcMatch && umcMatch[1]) {
-        return `appletv:${umcMatch[1].toLowerCase()}`;
+        const base = `appletv:${umcMatch[1].toLowerCase()}`;
+        return epId ? `${base}?episodeId=${epId}` : base;
       }
       const epMatch = url.pathname.match(/\/(?:episode|movie|show|sport)\/(?:[^\/]+\/)?([a-zA-Z0-9._-]+)/);
       if (epMatch && epMatch[1]) {
-        return `appletv:${epMatch[1]}`;
+        const base = `appletv:${epMatch[1]}`;
+        return epId ? `${base}?episodeId=${epId}` : base;
       }
     }
 
@@ -668,16 +710,14 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
     }
 
     if (host.includes('bilibili.com')) {
-      const bvMatch = url.pathname.match(/\/(BV[a-zA-Z0-9]+|av[0-9]+)/i);
-      const bvidParam = url.pathname.toLowerCase().startsWith('/list/') ? url.searchParams.get('bvid') : null;
-      const vid = (bvMatch && bvMatch[1]) || bvidParam;
-      if (vid) {
-        const p = url.searchParams.get('p');
-        return p && p !== '1' ? `https://www.bilibili.com/video/${vid}?p=${p}` : `https://www.bilibili.com/video/${vid}`;
+      const target = extractBilibiliTarget(url);
+      if (target?.kind === 'video') {
+        return target.part
+          ? `https://www.bilibili.com/video/${target.vid}?p=${target.part}`
+          : `https://www.bilibili.com/video/${target.vid}`;
       }
-      const epMatch = url.pathname.match(/\/bangumi\/play\/(ep[0-9]+|ss[0-9]+)/i);
-      if (epMatch && epMatch[1]) {
-        return `https://www.bilibili.com/bangumi/play/${epMatch[1].toLowerCase()}`;
+      if (target?.kind === 'bangumi') {
+        return `https://www.bilibili.com/bangumi/play/${target.ep}`;
       }
     }
 
@@ -740,7 +780,7 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
         return `https://clips.twitch.tv/${clipMatch[1]}`;
       }
       const channelMatch = url.pathname.match(/^\/([a-zA-Z0-9_]{3,25})\/?$/);
-      if (channelMatch && channelMatch[1] && !['directory', 'p', 'settings', 'search', 'videos'].includes(channelMatch[1].toLowerCase())) {
+      if (channelMatch && channelMatch[1] && !TWITCH_EXCLUDED_PATHS.includes(channelMatch[1].toLowerCase())) {
         return `https://www.twitch.tv/${channelMatch[1]}`;
       }
     }
@@ -759,6 +799,12 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
     if (host.includes('primevideo.com') || host.includes('amazon.com')) {
       const primeId = extractPrimeVideoId(url);
       if (primeId) {
+        if ((url.pathname.includes('/watch') || url.pathname.includes('/gp/video/watch')) && url.searchParams.has('gti')) {
+          if (host.includes('amazon.com')) {
+            return `https://www.amazon.com/gp/video/watch?gti=${encodeURIComponent(primeId)}`;
+          }
+          return `https://www.primevideo.com/watch?gti=${encodeURIComponent(primeId)}`;
+        }
         if (host.includes('amazon.com') && url.pathname.includes('/gp/video/detail/')) {
           return `https://www.amazon.com/gp/video/detail/${primeId}`;
         }
@@ -787,7 +833,7 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
     }
 
     if (host.includes('kktv.me')) {
-      const match = url.pathname.match(/\/play\/([a-zA-Z0-9]+)/);
+      const match = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)/);
       if (match && match[1]) {
         return `https://www.kktv.me/play/${match[1]}`;
       }
@@ -806,13 +852,17 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
         const type = match[1];
         const id = match[2];
         const ep = url.searchParams.get('episode');
+        const pathPrefix = type === 'detail' ? '/detail' : `/${type}/detail`;
         return ep
-          ? `https://video.friday.tw/${type}/detail/${id}?episode=${ep}`
-          : `https://video.friday.tw/${type}/detail/${id}`;
+          ? `https://video.friday.tw${pathPrefix}/${id}?episode=${encodeURIComponent(ep)}`
+          : `https://video.friday.tw${pathPrefix}/${id}`;
       }
       const snMatch = url.pathname.match(/\/sn\/([0-9]+)/);
       if (snMatch && snMatch[1]) {
-        return `https://video.friday.tw/sn/${snMatch[1]}`;
+        const ep = url.searchParams.get('episode');
+        return ep
+          ? `https://video.friday.tw/sn/${snMatch[1]}?episode=${encodeURIComponent(ep)}`
+          : `https://video.friday.tw/sn/${snMatch[1]}`;
       }
       if (url.pathname.includes('/player')) {
         return buildCleanGenericUrl(url);
@@ -820,43 +870,49 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
     }
 
     if (host.includes('max.com') || host.includes('hbomax.com')) {
-      const vpMatch = url.pathname.match(/\/(?:video\/watch|player)\/([a-zA-Z0-9_-]+)/);
-      if (vpMatch && vpMatch[1]) {
-        return `https://play.max.com/video/watch/${vpMatch[1]}`;
+      const origin = `https://${host}`;
+      const vpMatch = url.pathname.match(/^((?:\/[a-zA-Z]{2}(?:-[a-zA-Z0-9]{2,4})?){0,2})\/(video\/watch|player)\/([a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?)/);
+      if (vpMatch && vpMatch[2] && vpMatch[3]) {
+        const localePrefix = vpMatch[1] || '';
+        return `${origin}${localePrefix}/${vpMatch[2]}/${vpMatch[3]}`;
       }
-      const watchMatch = url.pathname.match(/^(.*\/watch)\/([a-zA-Z0-9_-]+)/);
+      const watchMatch = url.pathname.match(/^(.*\/watch)\/([a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?)/);
       if (watchMatch && watchMatch[2]) {
-        return `https://play.max.com${watchMatch[1]}/${watchMatch[2]}`;
+        return `${origin}${watchMatch[1]}/${watchMatch[2]}`;
       }
     }
 
     if (host.includes('iq.com')) {
-      const match = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)/);
+      const match = url.pathname.match(/\/play\/([^/?#]+)/);
       if (match && match[1]) {
-        return `https://www.iq.com/play/${match[1]}`;
+        return `https://www.iq.com/play/${match[1].replace(/\/+$/, '')}`;
       }
     }
     if (host.includes('iqiyi.com')) {
-      const match = url.pathname.match(/\/[va]_([a-zA-Z0-9]+)\.html/);
-      if (match && match[1]) {
-        return `https://www.iqiyi.com/v_${match[1]}.html`;
+      const match = url.pathname.match(/\/([va])_([a-zA-Z0-9]+)\.html/);
+      if (match && match[1] && match[2]) {
+        return `https://www.iqiyi.com/${match[1]}_${match[2]}.html`;
       }
     }
 
     if (host.includes('tv.apple.com')) {
       const cleanPath = url.pathname.replace(/\/+$/, '');
       if (cleanPath && cleanPath !== '/') {
-        return `https://tv.apple.com${cleanPath}`;
+        const epId = url.searchParams.get('episodeId');
+        return epId
+          ? `https://tv.apple.com${cleanPath}?episodeId=${encodeURIComponent(epId)}`
+          : `https://tv.apple.com${cleanPath}`;
       }
     }
 
     if (host.includes('catchplay.com')) {
-      const match = url.pathname.match(/\/(watch|play|video)\/([a-zA-Z0-9_-]+)/);
-      if (match && match[1] && match[2]) {
+      const match = url.pathname.match(/^(?:\/([a-z]{2}(?:-[a-z]{2,4})?))?\/(watch|play|video)\/([a-zA-Z0-9_-]+)/i);
+      if (match && match[2] && match[3]) {
+        const regionPrefix = match[1] ? `/${match[1].toLowerCase()}` : '';
         const ep = url.searchParams.get('ep') || url.searchParams.get('episode');
         return ep
-          ? `https://www.catchplay.com/${match[1]}/${match[2]}?ep=${encodeURIComponent(ep)}`
-          : `https://www.catchplay.com/${match[1]}/${match[2]}`;
+          ? `https://www.catchplay.com${regionPrefix}/${match[2].toLowerCase()}/${match[3]}?ep=${encodeURIComponent(ep)}`
+          : `https://www.catchplay.com${regionPrefix}/${match[2].toLowerCase()}/${match[3]}`;
       }
     }
 
@@ -883,30 +939,9 @@ export function isSameVideoOrWebsite(url1?: string, url2?: string): boolean {
   return false;
 }
 
-const KNOWN_VIDEO_PLATFORM_DOMAINS = [
-  'youtube.com',
-  'youtu.be',
-  'netflix.com',
-  'bilibili.com',
-  'nicovideo.jp',
-  'vimeo.com',
-  'gamer.com.tw',
-  'twitch.tv',
-  'disneyplus.com',
-  'primevideo.com',
-  'amazon.com',
-  'myvideo.net.tw',
-  'linetv.tw',
-  'kktv.me',
-  'crunchyroll.com',
-  'friday.tw',
-  'max.com',
-  'hbomax.com',
-  'iq.com',
-  'iqiyi.com',
-  'tv.apple.com',
-  'catchplay.com'
-];
+const KNOWN_VIDEO_PLATFORM_DOMAINS = Array.from(
+  new Set([...PLATFORM_REGISTRY.flatMap((p) => p.domains), 'anime1.me'])
+);
 
 /**
  * 判斷網址是否為「尚未鎖定具體影片」之平台首頁、搜尋頁或瀏覽目錄頁 (例如 https://www.youtube.com/ 或 https://www.netflix.com/browse)
@@ -915,6 +950,11 @@ export function isNonVideoBrowsePage(rawUrl?: string): boolean {
   if (!rawUrl || !rawUrl.trim()) return true;
   const id = getVideoIdentifier(rawUrl);
   if (!id) return true;
+
+  // Disney+ /series/<slug>/<id> 為劇集介紹目錄頁而非具體播放頁
+  if (id.startsWith('disney:series:')) {
+    return true;
+  }
 
   if (id.startsWith('http://') || id.startsWith('https://')) {
     try {

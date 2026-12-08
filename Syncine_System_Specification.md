@@ -1,4 +1,4 @@
-# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.12.3)
+# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.13.0)
 
 > **環境與用途說明**：本文件專為 **Google Antigravity** 及 AI 開發助理設計。內含三模彈性連線架構（預設官方中繼 / 自架 IP 模式 / WebRTC P2P 直連）、核心同步演算法、MV3 Offscreen 載體、保活防禦、邊界條件、WebSocket 通訊協定（Type Definitions）以及未來預期功能規劃。請嚴格依據此規格書進行前後端程式碼生成與維護。
 
@@ -18,8 +18,8 @@
 6. **Vimeo**：標準影片與 Showcase 展示集、頻道播放頁（處理 `.vp-video-wrapper video`、播放清單與 Next video）。
 7. **巴哈姆特動畫瘋**：`ani.gamer.com.tw/animeVideo.php?sn=*`（處理 Video.js 播放器與選集季別切換）。
 8. **Twitch**：VOD 隨選影片、Clips 剪輯與直播頻道頁。
-9. **Disney+**：`disneyplus.com/video/*`、`/play/*`、`/series/*`（處理專屬 BTM 播放器與 Next Episode 連播）。
-10. **Prime Video / Amazon**：`primevideo.com/detail/*` 與 `amazon.com/gp/video/*`。
+9. **Disney+**：`disneyplus.com/video/*`、`/play/*`（`/series/*` 歸類為劇集介紹瀏覽頁而非播放頁，點擊 `episode-card` 進入 `/play/*` 後自動鎖定同步；處理 Shadow DOM 穿透、BTM 播放器與 Next Episode 連播）。
+10. **Prime Video / Amazon**：`primevideo.com/detail/*`、`primevideo.com/watch?gti=*` 與 `amazon.com/gp/video/(detail/*|watch?gti=*)`（含背景預告片 `<video>` 過濾與選集連播）。
 11. **MyVideo**：`myvideo.net.tw/details/*` 與 `/player/*` 繁中優質串流。
 12. **LINE TV**：`linetv.tw/drama/*` 台灣與亞洲戲劇/綜藝/動漫串流。
 13. **KKTV**：`kktv.me/play/*` 日劇動漫第一品牌串流。
@@ -48,10 +48,10 @@
 
 ### 2.2 前端套件 (Chrome Extension V3)
 * **核心框架**: React 18 + TypeScript + Vite
-* **模組化結構**: 共用契約層 `shared/`、平台適配器 `content/adapters/`、背景服務模組 `background/modules/` 與介面子元件 `popup/components/`
+* **模組化結構**: 共用契約層 `shared/`（含共用權威定序引擎 `shared/syncSequencer.ts`）、平台適配器 `content/adapters/`、背景服務模組 `background/modules/`（採用 `IRoomTransport` + `RelayTransport` + `P2PTransport` + `RoomCoordinator` 連線層與業務層完全解耦架構）與介面子元件 `popup/components/`
 * **編譯工具**: `@crxjs/vite-plugin` + `esbuild` 靜態打包管線（產出 100% 本地 IIFE Content/Bridge 腳本並清理冗餘未引用 chunk）
 * **樣式庫**: Tailwind CSS
-* **通訊客戶端**: `socket.io-client`（WebSocket 傳輸）與 PeerJS / `RTCDataChannel`（位於 Offscreen Document）
+* **通訊客戶端**: `socket.io-client`（WebSocket 傳輸，封裝於 `RelayTransport`）與 PeerJS / `RTCDataChannel`（位於 Offscreen Document，封裝於 `P2PTransport`）
 * **載體架構**: `chrome.offscreen` API（解決 MV3 Background Service Worker 不支援 WebRTC 原生 API 之限制）
 
 ### 2.3 後端伺服器 (Official & Self-Hosted Server)
@@ -187,8 +187,9 @@ if (message.data.action !== 'HEARTBEAT' || timeDiff > 3) {
 當房主開啟「允許觀眾控制 (`allowGuestControl = true`)」時，高延遲網路或大跨度跳轉緩衝（>1 秒）可能導致舊心跳交錯覆寫、或遠端 `applySeek` 的延遲 `seeked` 事件反彈成新的 `SEEK` 廣播，造成房主與觀眾彼此時間不斷交換（Ping-Pong Oscillation）。系統必須於 **中繼伺服器 (`DEFAULT` / `CUSTOM_IP`)** 與 **WebRTC P2P (`P2P`)** 雙路徑同步落實四層縱深防護：
 
 1. **權威單調序號 (`stateSeq` / `seq`) 與定序回執 (`SYNC_SEQ_ACK`)**：
+   - **前後端共用定序引擎 (`shared/syncSequencer.ts`)**：伺服器端 `RoomManager.applySyncSequence` 與 P2P 房主端 `PeerJSWebRTCManager` 一律共用純函式 `applySyncSequence()`，消除雙軌行為漂移。
    - **中繼模式**：伺服器端 `RoomState.stateSeq`（初始 `0`）為唯一權威定序點。凡收到合法主動控制（`PLAY` / `PAUSE` / `SEEK`，非單播初始化回傳），伺服器執行 `stateSeq += 1`、於廣播封包寫入 `data.seq = stateSeq`，並向發送者單播回傳 `SYNC_SEQ_ACK`（含 `seq`、`action`、`currentTime`、`paused`）。
-   - **P2P 模式**：房主端 Offscreen `PeerJSWebRTCManager.roomStateSeq`（初始 `0`）為唯一權威定序點。房主接收具權限觀眾主動控制或自身發送非單播主動控制時皆執行 `roomStateSeq += 1`、於轉發封包寫入 `seq`，並回傳 `SYNC_SEQ_ACK` 給發起方（觀眾或房主本機 Content Script）；初始化狀態回覆 (`targetPeerId`) 則採單播發送並維持現行 `roomStateSeq` 不遞增。
+   - **P2P 模式**：房主端 Offscreen `PeerJSWebRTCManager.roomStateSeq`（初始 `0`）為唯一權威定序點。房主接收具權限觀眾主動控制或自身發送非單播主動控制時皆執行 `roomStateSeq += 1`、於轉發封包寫入 `seq`，並回傳 `SYNC_SEQ_ACK` 給發起方（觀眾或房主本機 Content Script）；初始化狀態回覆（含核准入房後延遲推播 `BG_APPROVE_JOIN_REQUEST` 必帶 `targetGuestSocketId: payload.requestId`）則採單播發送並維持現行 `roomStateSeq` 不遞增，絕不干擾既有已同步觀眾。
    - **過期心跳伺服器／房主端靜默丟棄**：中心點收到 `HEARTBEAT` 時，若 `data.seq < room.stateSeq`（或無 `seq` 之舊版房主於非房主主動操作後 `2500ms` 內送出心跳），**直接靜默丟棄、不轉發**。
    - **客戶端收斂與併發衝突修正**：客戶端維護 `lastAppliedSeq`：
      - 凡收到 `data.seq < lastAppliedSeq` 之封包一律丟棄。
@@ -225,10 +226,21 @@ if (!isUrlAllowed(cleanTargetUrl, allowHttp, unlocked)) {
 
 #### 5.1.1 跨平台純淨標準網址轉換 (getCanonicalVideoUrl)
 在建房 (`CREATE_ROOM`)、加入 (`JOIN_ROOM`)、綁定目標分頁與強制跳轉 (`REDIRECT_ROOM`) 前，全系統強制調用 `getCanonicalVideoUrl(rawUrl)`，徹底剔除各串流平台夾帶之冗餘追蹤標籤與上下文參數：
-* **Netflix**：剔除 `trackId` 與包含 Base64 推薦狀態之長字串 `tctx`，收斂至標準 `https://www.netflix.com/watch/<id>`。
+* **Netflix**：支援選用區域語系前綴（如 `/tw/watch/<id>`），剔除 `trackId` 與包含 Base64 推薦狀態之長字串 `tctx`，收斂至標準 `https://www.netflix.com/watch/<id>`。
 * **YouTube**：剔除推薦來源、播放清單與頻道參數 (`ab_channel`, `list`, `index`, `si`, `pp` 等)，支援標準 `/watch?v=`、`/shorts/`、`/live/` 與 `youtu.be` 短網址標準化。
 * **Bilibili**：剔除來源追蹤碼 (`spm_id_from` 等)，保留純淨 `/video/BV...`（若為分 P 則保留 `?p=`，`p=1` 略過）或 `/bangumi/play/ep...`。
-* **Niconico / Disney+ 等**：Niconico 剔除 `ref` 檢索參數僅保留 `/watch/<id>`；Disney+ 支援 `/video/`、`/play/` 與 `/series/` 路徑正規化。
+* **Niconico / Disney+ / Prime Video / OTT 平台精準正規化**：
+  * **Niconico**：剔除 `ref` 檢索參數僅保留 `/watch/<id>`（URL 白名單與正規化兼容 `sp.nicovideo.jp` 轉為 `www.nicovideo.jp`，Manifest 維持 `www.nicovideo.jp` 與 `nicovideo.jp` 以確保舊用戶靜默更新）。
+  * **Disney+ & Crunchyroll**：區域語系前綴支援含數字區域碼（如拉美 `/es-419/`）。Disney+ `/video/<id>` 與 `/play/<id>` 正規化並識別為有效播放頁；`/series/<slug>/<id>` 保留正規化但於 `isNonVideoBrowsePage` 與 `matchUrl` 視為介紹瀏覽頁；Crunchyroll 熱重注時對 `crunchyroll.com` 啟用 `allFrames: true` 確保 `static.crunchyroll.com` 播放器子框架同步恢復。
+  * **Prime Video**：保留 `/watch?gti=<gti>` 與 `/gp/video/watch?gti=<gti>` 播放網址，不強制改寫為 `/detail/...`（URL 白名單與正規化兼容 `amazon.com` 轉為 `www.amazon.com`，Manifest 維持 `www.primevideo.com`、`primevideo.com`、`www.amazon.com` 以確保舊用戶靜默更新）。
+  * **friDay 影音**：修正 `/detail/<id>` 避免重複拼接 `/detail/detail/<id>`；`/sn/<id>?episode=N` 同步保留 `?episode=` 集數參數避免換集誤判同片；`/player/<id>` 與 `/player?sn=<id>` 納入有效識別碼解析。
+  * **Max (HBO)**：保留雙段 UUID（`/video/watch/<uuid1>/<uuid2>`）、原始網域與區域語系前綴（不將 `hbomax.com` 強轉為 `play.max.com`，亦不剝除 `/tw/zh` 前綴）。
+  * **愛奇藝 (iQIYI)**：`iq.com/play/<slug>` 白名單與正規化完整支援 URL 編碼（`%XX` 中文片名）與 `.` 字元且精準錨定路徑段，杜絕截斷為 404 死連結；識別碼優先提取尾段固定影片 ID（8 碼以上英數）確保跨語系同片一致；`iqiyi.com` 區分並保留 `v_<id>.html` 與 `a_<id>.html` 前綴。
+  * **Apple TV+**：保留 `?episodeId=` 查詢參數於識別碼與標準網址，確保 `/show/` 覆蓋層換集正確區分不同集數；單部電影 `/movie/` 不再因 `umc.cmc.` 誤開自動連播。
+  * **CATCHPLAY+**：保留區域路徑前綴（如 `/tw/`、`/id/`、`/sg/`）與 `?ep=` 集數參數。
+  * **KKTV**：`/play/<id>` 完整支援含 `-` 與 `_` 之劇集識別碼，杜絕截斷。
+  * **Twitch**：`platforms.ts` 與 `protocol.ts` 共用同一份系統保留路徑排除清單（含 `downloads`、`wallet`、`subscriptions`、`inventory`、`drops`、`moderator`），且 `/clip/<id>` 容許尾斜線 `/`。
+* **安全白名單零繞過原則 (`isUrlAllowed`)**：正式支援平台必須同時滿足 `getPlatformByUrl`（對小寫正規化 `url.href` 執行 `whitelistPatterns` 嚴格子網域驗證，容許大寫 Scheme/Host），徹底移除 `|| matched.matchUrl(...)` 短路漏洞，防範未列於 Manifest 之子網域繞過。
 * **通用與候選平台參數保護 (`buildCleanGenericUrl`)**：針對依賴查詢參數定位劇集之平台（如 `?id=`、`?ep=`），精準剝離常見廣告追蹤參數（`utm_*`, `fbclid`, `gclid`, `spm*`, `from*`, `track*`, `tctx`, `ref`, `share*`），同時完整保留非追蹤之必要業務參數。
 * **效益**：杜絕龐大追蹤標籤造成 URL 解析異常、降低網路通訊負擔、防止個人推薦 Token 洩漏，並保證跳轉白名單比對 100% 精準。
 
@@ -256,10 +268,11 @@ if (!isUrlAllowed(cleanTargetUrl, allowHttp, unlocked)) {
 1. **畫面能力偵測 (`isPlaylistOrEpisodeSupported()`)**：
    - 僅當當前頁面或播放器具備「播放清單、分集選集抽屜、或可用的上下集按鈕」時，方判定為支援環境。
    - 若為普通單支影片（無清單、無選集），此判定回傳 `false`，系統保持純進度同步，不觸發換片廣播。
-2. **行為捕捉時間戳記 (`markPlaylistActionTriggered`)**：
-   - 在捕獲階段 (Capture phase) 監聽使用者的換集／清單點擊行為，並記錄時間戳記 `lastPlaylistActionTime`。
+2. **行為捕捉時間戳記 (`markPlaylistActionTriggered`) 與 MPA / 跨 Frame 意圖保留**：
+   - 在捕獲階段 (Capture phase) 監聽使用者的換集／清單點擊行為（透過 `e.composedPath()` 穿透 Open Shadow DOM，突破 Disney+ 與 Apple TV+ 的事件 retargeting），並記錄時間戳記 `lastPlaylistActionTime` 與來源頁支援狀態。
    - 當影片播放完畢觸發 `<video>` 的 `ended` 事件且當前處於清單／影集頁面時，自動登記換集信號（時間窗口有效期 15 秒）。
-3. **雙重門檻**：網址切換時，必須符合 `(isPlaylistOrEpisodeSupported() || isRecentAction)` 且 `currentVideoId !== roomVideoId`，方會啟動廣播。
+   - **MPA 跨頁與 Crunchyroll 跨 Frame 意圖保留**：透過 `BG_MARK_PLAYLIST_INTENT` 將換集意圖暫存於 Background 專屬 `chrome.storage.session`（TTL 15 秒、綁定 `tabId` 與 `roomId`，不對 Content Script 開放 `chrome.storage.session` 以保護 `resumeToken`），使巴哈姆特動畫瘋等整頁重載平台於新頁面載入完成後可自 `GET_ROOM_STATE` 還原換集意圖並自動廣播；同時支援 Crunchyroll `static.crunchyroll.com` 子框架將點擊與 `ended` 意圖同步回頂層頁面，並由 Background 監聽 `chrome.tabs.onUpdated` 的 `changeInfo.url` 即時推送 `CS_PARENT_URL_UPDATED` 維持 `parentTabUrl` 最新。
+3. **雙重門檻**：網址切換時，必須符合 `currentVideoId !== roomVideoId` 且為「首次影片鎖定 (`isInitialVideoLock`)」或「15 秒內有效換集操作且來源頁或目標頁具備清單／選集支援 (`hasSupport || confirmedSupported`)」，方會啟動廣播。
 
 #### 5.3.2 房主本地無重整與全房無縫跳轉 (Host Seamless Navigation)
 - **問題**：房主在網頁上點擊「下一集」或自動連播時，瀏覽器分頁已由平台前端完成換片與播放器更新。若 Background 接獲廣播後再次對房主分頁呼叫 `chrome.tabs.update`，會導致房主分頁被強制重整、影片重頭載入與畫面閃爍。
@@ -283,16 +296,20 @@ if (isAlreadyOnVideo) {
 各平台換集判定必須依賴標準化唯一識別碼：
 - **YouTube**：`yt:<id>`。播放清單切換時 ID 變更即觸發跳轉。
 - **Bilibili**：
+  - 支援選用 BCP-47 語系路徑前綴（如 `/zh-Hant/`、`/zh-Hans/`），白名單與識別碼提取皆須先正規化語系前綴，並統一輸出無前綴之標準網址，確保跨語系瀏覽器房間成員識別碼完全一致。
   - 普通影片（單 P）：`bili:<BV>`
-  - 多 P 影片：`bili:<BV>?p=<part>`（當 `p !== '1'` 時保留參數，確保分 P 切換正確辨識為不同視頻目標）
+  - 多 P 影片：`bili:<BV>?p=<part>`（大小寫兼容 `p` / `P` 並移除正整數前導零；當正規化後 `p !== '1'` 時保留參數，確保分 P 切換正確辨識為不同視頻目標）
+  - 清單播放頁（`/[locale/]list/<id>?bvid=BV...`）：依有效 `bvid`（`/^(BV[a-zA-Z0-9]+|av[0-9]+)$/i`）與分 P 參數規整為同構識別碼與標準網址
   - 番劇劇集：`bili:<ep_id>`（如 `bili:ep12345`）
 - **Netflix**：`netflix:<watch_id>`（提取 `/watch/12345678`），徹底過濾 `tctx` 等追蹤參數。
 
-#### 5.3.4 防抖與全域導航事件監聽
+#### 5.3.4 防抖、全域導航事件監聽與防重狀態生命週期
 為相容各串流平台之單頁應用（SPA）與前端路由，Content Script 必須建立防抖導航監聽器（Debounce 400ms），統一彙整以下事件：
 1. 平台專屬導航事件（如 YouTube `yt-navigate-finish`）
 2. 瀏覽器歷史導航（`popstate` 與 `hashchange`）
-3. 頂層 DOM 監聽（`MutationObserver` 監控 `window.location.href` 變更）
+3. 頂層 DOM 監聽（`MutationObserver` 與 `Watchdog` 監控 `window.location.href` 變更，兩者皆須於變更後 800ms 執行影片節點重綁與房主心跳／觀眾初始化同步收斂，確保重用同一 `<video>` 節點換集如 Bilibili `?p=` 時不漏接）。針對雙 `<video>` 暫停平手與 Shadow DOM 內動態插入正片 `<video>`（實證 Chromium `MutationObserver` 與 `play` 事件不跨 ShadowRoot），`pickBestNonAdVideo` 必須優先挑選非背景預覽（如排除 `AMP-BACKGROUND-VIDEO`）且已載入媒體（`readyState > 0 || duration > 0 || currentSrc`）之節點，且 `Watchdog` 於目前 `targetVideo` 處於暫停或隱藏狀態時，若探測到另一支可見且正在播放（或已載入）之正片 `<video>` 應主動安全切綁。
+4. **`lastAutoRedirectedUrl` 生命週期重置**：換集廣播去重快取 `lastAutoRedirectedUrl` 必須於「`BG_REDIRECT_ROOM` 失敗或拋錯」、「離開房間（`payload === null`）」、「切換房間」、「房間目標 `currentUrl` 變更為其他影片（如手動退回上一集後再切下一集）」及「`deactivateContentScript()`」時立即重置，避免永久攔截合法重試或往返切集。
+5. **跨 Frame 換集意圖同步守衛**：Background 收到 `BG_MARK_PLAYLIST_INTENT` 後，僅當發送端為非頂層子框架（`sender.frameId !== 0`）時才向頂層分頁回推 `CS_PLAYLIST_INTENT_SYNCED`，防止頂層分頁自身發送意圖後因 SW 非同步延遲回推而誤復燃已消費之意圖。
 
 ### 5.4 權限宣告與支援名單解耦架構 (Permission Scope vs. Platform Registry)
 
@@ -323,10 +340,10 @@ if (isAlreadyOnVideo) {
 
 #### 5.4.2 中央平台登錄表 (`shared/platforms.ts`) 與支援分級規範
 前後端共用 `shared/platforms.ts` 單一真理來源（後端透過同步檢查確保 `server/src/shared/platforms.ts` 與根目錄 `shared/platforms.ts` 位元組級完全一致）。每個平台定義須明確標註 `supportTier: 'VERIFIED' | 'BETA'` 與 `accessType: 'FREE' | 'PAID'`：
-- **`enabled: true` 且 `supportTier: 'VERIFIED'`（正式驗證支援，共 6 個）**：原則上必須確認核心播放與同步相容性通過後方可標註為正式驗證支援：
-  - **免費平台（`accessType: 'FREE'`，4 個）**：YouTube、Bilibili、Vimeo、Twitch。
+- **`enabled: true` 且 `supportTier: 'VERIFIED'`（正式驗證支援，共 7 個）**：原則上必須確認核心播放與同步相容性通過後方可標註為正式驗證支援：
+  - **免費平台（`accessType: 'FREE'`，5 個）**：YouTube、Bilibili、Niconico、Vimeo、Twitch。
   - **付費／訂閱平台（`accessType: 'PAID'`，2 個）**：Netflix、巴哈姆特動畫瘋。
-- **`enabled: true` 且 `supportTier: 'BETA'`（實驗性支援 Beta，共 12 個）**：Niconico、Disney+、Prime Video、MyVideo、LINE TV、KKTV、Crunchyroll、遠傳 friDay 影音、Max (HBO)、愛奇藝 iQIYI、Apple TV+、CATCHPLAY+（維持啟用與白名單放行，但於 UI 明確標註 `Beta` 標籤，鼓勵使用者遇相容性異常時回報）。
+- **`enabled: true` 且 `supportTier: 'BETA'`（實驗性支援 Beta，共 11 個）**：Disney+、Prime Video、MyVideo、LINE TV、KKTV、Crunchyroll、遠傳 friDay 影音、Max (HBO)、愛奇藝 iQIYI、Apple TV+、CATCHPLAY+（維持啟用與白名單放行，但於 UI 明確標註 `Beta` 標籤，鼓勵使用者遇相容性異常時回報）。
 - **`enabled: false` 且 `supportTier: 'BETA'`（候選預宣告平台，共 8 個）**：LiTV、WeTV、Bilibili 國際版 (bilibili.tv)、Dailymotion、Hulu、Peacock、Paramount+、HBO GO Asia（已在 Manifest 註冊授權，尚未開放，處於靜默停用狀態）。
 - **`HIGH_RISK_STREAMING_CATALOG` (非官方／高風險影視清單)**：包含 `Anime1.me`、Gimy 劇迷、楓林網等盜版／高風險網站；完全移出 `manifest.json` 靜態授權與正式支援清單，僅在手動啟用隱藏彩蛋且處於當前使用中分頁 (`activeTab`) 時由使用者手動注入通用播放器支援。
 - **單一衍生輔助查詢**：`shared/platforms.ts` 提供 `getVerifiedPlatforms()` 與 `getBetaPlatforms()` 供 UI 與測試套件直接依單一真理來源分組呈現。
@@ -352,7 +369,7 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
    - 不得展示黃燈或「即將推出／籌備中」特權標籤，一律退回標準未支援之紅燈警告，避免干擾使用者判斷。
 2. **針對已啟用平台 (`enabled: true`) 實施明確之分級展示**：
    - 頂部狀態列：維持綠燈 `支援` 徽章；若當前分頁命中 `supportTier === 'BETA'` 平台，於狀態列附加 `Beta` 輔助標籤以校準使用者預期。
-   - 展開式「支援清單」面板 (`supported-platforms-panel`)：分為 **「正式驗證支援 (6)」** 與 **「實驗性支援 Beta (12)」** 兩大區塊呈現，並於 Beta 區塊附註相容性回報引導，完整串接第 5.6 節 `PLATFORM_COMPAT` 問題回報機制。
+   - 展開式「支援清單」面板 (`supported-platforms-panel`)：分為 **「正式驗證支援 (7)」** 與 **「實驗性支援 Beta (11)」** 兩大區塊呈現，並於 Beta 區塊附註相容性回報引導，完整串接第 5.6 節 `PLATFORM_COMPAT` 問題回報機制。
 
 #### 5.4.6 隱藏測試彩蛋 (Triple-Click Easter Egg) 與通用影片方案 (Generic Fallback)
 為便於內部測試與先導體驗，系統實裝隱藏式全開開關：
@@ -484,15 +501,15 @@ Content Script 採模組化 `VideoPlatformAdapter` 架構（`extension/src/conte
 | 平台 | 清單/選集容器能力偵測選擇器 | 下一部 / 下一集按鈕選擇器 |
 | :--- | :--- | :--- |
 | **YouTube** | `ytd-playlist-panel-renderer, #playlist, .ytd-playlist-panel-renderer, #playlist-items` | `.ytp-next-button, .ytp-prev-button, ytd-playlist-panel-video-renderer, .ytp-autonav-endscreen-upnext-button` |
-| **Bilibili** | `#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list`（含 `/bangumi/play/`、`/list/`、`p=` 路由） | `.bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .ep-item, .part-item, .video-pod__item, .pod-item, .video-sections-item` |
-| **Niconico** | `[class*="Playlist"], [class*="Series"], [data-anchor-area="playlist"]` | `[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="次の動画"], [class*="Series"] a, [class*="Playlist"] a` |
-| **CATCHPLAY+** | `.episode-list, [class*="episode" i], [data-testid*="episode"]` | `.episode-item, .next-episode, [class*="episode" i], [aria-label*="Next" i], [aria-label*="下一集"]` |
-| **Netflix** | `[data-uia="control-episodes"], [data-uia*="postplay"]` | `[data-uia="control-next"], [data-uia*="next-episode"], .button-nfVideos-next, [data-uia="next-episode-seamless-button"]` |
-| **巴哈姆特動畫瘋** | `section.season, .ani-tabs, .season ul li, .ani-episode__item` | `.ani-control__btn--next, section.season a, .ani-tabs a` |
-| **Vimeo** | `.playlist-container, .showcase-item, .vp-teleport-tray` | `[aria-label*="Next video"], .vp-teleport-tray a, .showcase-item a` |
-| **Twitch** | `[data-a-target="collection-item"], [data-a-target="player-next-video-button"]` | `[data-a-target="player-next-video-button"], [data-a-target="collection-item"]` |
-| **Disney+** | `[data-testid*="up-next"], [data-testid="episode-card"]` | `[data-testid*="next-episode"], [data-testid*="up-next"], .up-next-card` |
-| **Prime Video** | `.dv-player-next-episode, .nextUpCard` | `[data-testid="next-episode-button"], .next-episode, .nextUpCard` |
+| **Bilibili** | `#multi_page, .multi-page-v1, .cur-list, .ep-list-wrapper, .section-ep-wrapper, .video-pod, .video-pod__list, .base-video-sections-v1, .video-sections-content-list, .bpx-player-ctrl-eplist, [class*="EpisodeVirtualList_"]`（含 `/bangumi/play/`、`/list/`、`URLSearchParams.has('p'/'P')` 路由；不將 `.bpx-player-ctrl-next` 列入容器能力判定以維持單部影片防誤跳守衛） | `.bpx-player-ctrl-next, .bpx-player-ctrl-prev, .bpx-player-ctrl-eplist li, .bpx-player-ctrl-eplist-multi-menu-item, .bpx-player-ctrl-eplist-flat-item, .bpx-player-ctrl-btn-next, .bpx-player-ctrl-btn-prev, .squirtle-video-next, .squirtle-video-prev, .ep-item, a[href*="/bangumi/play/ep"], .section-ep-wrapper li, #multi_page .cur-list li, .multi-page-v1 .cur-list li, .part-item, .video-pod__item, .pod-item, .video-sections-item, .action-list-item, .multip-list-item, .multip-list-item-inner, .singlep-list-item-inner`（忽略右側推薦 `.rec-list .video-page-card-small, .next-play .video-page-card-small` 且不直接匹配外層 `.bpx-player-ctrl-eplist` 展開鈕） |
+| **Niconico** (`niconico`) | `[class*="Playlist"], [class*="Series"], [data-anchor-area="playlist"], [data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="Next" i]` | `[data-anchor-area="next_video"], [data-anchor-area="prev_video"], [aria-label*="次の動画"], [aria-label*="前の動画"], [aria-label*="Next" i], [aria-label*="Previous" i], [class*="Series"] a, [class*="Playlist"] a` |
+| **CATCHPLAY+** (`catchplay`) | `.episode-list, [class*="episode" i], [data-testid*="episode"]` | `.episode-item, .next-episode, [class*="episode" i], [aria-label*="Next" i], [aria-label*="下一集"]` |
+| **Netflix** (`netflix`) | `[data-uia="control-episodes"], [data-uia*="postplay"]` | `[data-uia="control-next"], [data-uia*="next-episode"], .button-nfVideos-next, [data-uia="next-episode-seamless-button"]` |
+| **巴哈姆特動畫瘋** (`gamer`) | `section.season, .ani-tabs, .season ul li, .ani-episode__item, .ani-control__btn--next` | `.ani-control__btn--next, section.season a, .ani-tabs a, .season ul li a, .ani-episode__item a` |
+| **Vimeo** (`vimeo`) | `.playlist-container, .showcase-item, .vp-teleport-tray` | `[aria-label*="Next video"], .vp-teleport-tray a, .showcase-item a` |
+| **Twitch** (`twitch`) | `[data-a-target="collection-item"], [data-a-target="player-next-video-button"]` | `[data-a-target="player-next-video-button"], [data-a-target="collection-item"]` |
+| **Disney+** (`disney`) | Shadow DOM 穿透查詢：`[data-testid*="next-episode"], [data-testid*="up-next"], [data-testid="episode-card"], [data-testid*="episode-card"], .up-next-card` | `e.composedPath()` 穿透 Shadow DOM：`[data-testid*="next-episode"], [data-testid*="up-next"], [data-testid="episode-card"], [data-testid*="episode-card"], .up-next-card, [aria-label*="Next Episode" i], [aria-label*="下一集"]` |
+| **Prime Video** (`prime`) | `[data-testid="next-episode-button"], .next-episode, .dv-player-next-episode, .nextUpCard, [data-testid*="episode-list"], [data-automation-id*="ep-"]` | `[data-testid="next-episode-button"], .next-episode, .dv-player-next-episode, .nextUpCard, [data-testid*="episode-list"] a, [data-automation-id*="ep-"], [data-testid="episode-item"], [aria-label*="Next Episode" i], [aria-label*="下一集"]` |
 | **MyVideo** | `.episode-item, .episode_list, .drama-episode, .season-list` | `.episode-item, .drama-episode, .season-list a, .episode_list a` |
 | **LINE TV** | `.eps-item, .ep-btn, [data-testid="next-episode"], .episode_li, .eps_item` | `.eps-item, .ep-btn, [data-testid="next-episode"], .episode_li, .eps_item` |
 | **KKTV** | `.play-series-item, .next-episode-btn, .series-item, [data-testid*="next-episode"]` | `.play-series-item, .next-episode-btn, .series-item, [data-testid*="next-episode"]` |
@@ -747,6 +764,12 @@ export interface NavigateToRoomVideoRes {
      1. 伺服器導入零外部依賴日誌模組 `server/src/logger.ts`，支援 `LOG_FORMAT=logfmt|json`（預設 `logfmt`，兼顧 Grafana Loki `| logfmt` 解析與人類可讀性）與 `LOG_LEVEL=error|warn|info|debug`。
      2. 統一標準事件碼（`CONN_*`、`ROOM_*`、`SYNC_PULL_*`、`SEC_*`、`RATE_*`），單行自帶關鍵上下文（`room`、`user`、`sid`、`role`、`lang`、`edge`、`ver`、`reason`、`aliveSec`、`rttMs`），並對所有值強制執行 `sanitizeLog()` 清毒且內建敏感鍵黑名單（嚴禁輸出 IP、`resumeToken` 與原始 URL query；影片改記 `getVideoIdentifier()` 脫敏摘要）。
      3. 零額外瀏覽器權限觀測：補齊 `JOIN_ROOM` 選填 `language`（BCP 47 驗證，僅供日誌觀測不廣播）；伺服器於連線握手讀取基礎設施邊緣節點標頭 `fly-region`（3 碼 Edge POP 機場代碼，相容 `cf-ipcountry`）與客戶端純版本號 `auth.version`，實現匿名化區域分布與延遲觀測。
+   - **BS-13（傳輸層與功能業務層完全解耦 — `IRoomTransport` + `RoomCoordinator` 與 P2P 韌性加固）**：
+     1. Background 層透過 `IRoomTransport`（實作為 `RelayTransport` 與 `P2PTransport`）與 `RoomCoordinator` 徹底分離「連線傳輸」與「房間業務」，消除散落各模組之 `mode === 'P2P'` 分支與雙份入站處理漂移；切換模式或建立／加入新房前必須先清理既有／對向傳輸層資源。`RoomCoordinator` 另具 `pendingEarlyGuestApproval` 緩衝機制，防止房主極速核准使 `BG_P2P_GUEST_APPROVED` 早於 `joinRoom()` 狀態寫入抵達而永久遺失。
+     2. 所有活躍 P2P 清房路徑（包含 `GET_ROOM_STATE` 逾時核銷、`CS_ROOM_STATE_CHANGED(null)`、`OFFSCREEN_P2P_STATUS(DISCONNECTED)` 與 `keepAlive.ts` 失效清理）一律透過統一傳輸層呼叫 `closeOffscreenDocument()` 釋放 Offscreen Document；而在尚未建入房間之 P2P 握手重試（`handleRetry` 採 `close(false)`）或入房失敗診斷期間，不誤殺 Offscreen Document 以確保自動重試與 `P2PLogger` 診斷報告完整性。
+     3. P2P 觀眾端 `peer.on('error')` 受外層 `isSettled` 守衛約束，已建立連線後信令波動絕不誤殺活躍 DataChannel 或引發幽靈重試；P2P 房主端 `peer.on('disconnected')`、`peer.on('error')` 暫態信令錯誤與 30 秒巡檢統一採有限次數退避 `peer.reconnect()`（`1s / 2s / 4s`，上限 3 次）恢復信令並於仍有活躍 DataChannel 時不拆房；房主執行 `BG_REDIRECT_ROOM` 時同步更新 Offscreen `hostCurrentUrl` 並於全模式呼叫 `broadcastRoomState()` 同步 Popup。
+     4. 房主 5 秒卡頓廣播（`waiting` 逾 5 秒 `PAUSE` 與 `playing` 恢復 `PLAY`）補齊 `playbackRate`、`videoUrl`、`seq` 與 `markLocalActiveAction()`；伺服器 `RoomState` 保存建房時之 `allowUniversal` 旗標，於 `SYNC_STATE` 自動回寫 `actualRoom.currentUrl` 時一致套用。
+     5. `VideoPlatformAdapter.id` 全面對齊 `PLATFORM_REGISTRY`（`gamer`、`disney`、`prime`），達成全系統單一識別碼真理來源；跨頁換集意圖 (`playlistIntent.ts`) 同時嚴格綁定 `tabId`、`roomId`、同平台／同站點網域與 15 秒 TTL，並合併讀寫 `chrome.storage.session` 防止 SW 重啟覆蓋其他分頁意圖。
 
 ---
 
@@ -821,3 +844,25 @@ export interface NavigateToRoomVideoRes {
 
 ### 12.2 自動化合規檢驗阻斷
 * 專案內建之 `npm run security:check`（`scan_secrets.js`）已納入遠端代碼模式偵測。任何引進動態代碼或外部腳本之變更將被自動標記為致命阻斷項，嚴格杜絕違規代碼合入主線。
+
+---
+
+## 13. 自動化實網 E2E 測試驗收規格 (Live Platform E2E Verification Standard)
+
+為防止串流平台 DOM 改版造成選擇器失效或同步回歸，專案於 `extension/e2e/` 建立「真實雙瀏覽器（Host ＋ Guest）載入 `extension/dist` 開啟實網串流頁」自動化驗收套件，第一階段完整覆蓋 5 大免費支援網站（`youtube`、`bilibili`、`vimeo`、`twitch`、`niconico`）。
+
+### 13.1 同步能力分級驗收準則 (L1 ~ L7)
+| 等級 | 項目 | 驗收基準 |
+| :--- | :--- | :--- |
+| **L1** | 注入與辨識 | 開啟網頁零 Uncaught Console Error；Popup 狀態列正確標示「支援」與正確分級（`VERIFIED` / `BETA`），並可順利建房 |
+| **L2** | 入房與影片掛載 | Guest 經 Popup 輸入邀請碼（P2P 含房主核准）後自動跳轉至同影片頁；雙端皆成功偵測有效 `<video>`（`readyState >= 1`、`duration > 0`） |
+| **L3** | Play / Pause 同步 | Host 播放／暫停後，Guest 於 4 秒內同步進入對應 `paused` 狀態 |
+| **L4** | Seek 精準對齊 | Host 拖曳跳轉後，Guest 於 4 秒內收斂至誤差 `<= 2.5s`（直播串流標記 `N/A`） |
+| **L5** | PlaybackRate 同步 | Host 切換倍速（`1.5x` → `1.0x`），Guest 同步跟隨（不支援調速者標記 `N/A`） |
+| **L6** | Heartbeat 5 秒容差 | Guest 拉偏 `> 5s`（如 `+8s`）由房主心跳自動拉回 `<= 2.5s`；拉偏 `< 5s`（如 `+2s`）不強制跳針 |
+| **L7** | 換集與單片防誤跳 | 清單／多分 P 頁點擊下一集（及往返切集）時房主無重整切換、觀眾自動跳轉同步；獨立單部影片點擊推薦片絕不誤跳 |
+
+### 13.2 結果狀態碼與合規防線
+* **標準狀態碼**：`PASS`、`FAIL`、`N/A`、`BLOCKED_GEO`（地區版權封鎖）、`BLOCKED_BOT_CHECK`（反機器人／驗證挑戰）、`BLOCKED_AUTH`（需登入）、`BLOCKED_DRM`（缺乏 DRM 解碼環境）。
+* **合規紅線**：測試腳本嚴禁繞過 CAPTCHA、反機器人挑戰或權限／登入驗證，遇阻擋即精準回報 `BLOCKED_*` 狀態碼。
+* **開源隱私脫敏**：報表與截圖統一輸出於 `extension/e2e-reports/`（納入 `.gitignore`），報表內容一律遮蔽完整房號與 URL Query 敏感參數。

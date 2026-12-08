@@ -45,9 +45,10 @@ export async function ensureTabScriptsInjected(tabId: number, tabUrl: string): P
         .catch(() => {});
     }
 
+    const needsAllFrames = host.includes('crunchyroll.com');
     await chrome.scripting
       .executeScript({
-        target: { tabId },
+        target: needsAllFrames ? { tabId, allFrames: true } : { tabId },
         files: ['content.js']
       })
       .catch(() => {});

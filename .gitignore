@@ -44,3 +44,8 @@ Thumbs.db
 
 # Vite cache
 .vite/
+
+# Live Platform E2E Reports & Local Overrides
+e2e-reports/
+e2e-profiles/
+e2e.local.json

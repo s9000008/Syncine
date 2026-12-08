@@ -149,8 +149,10 @@ let lastAlertedSecurityUrl = '';
 let lastAlertedSecurityTime = 0;
 
 let lastPlaylistActionTime = 0;
+let lastPlaylistActionSupported = false;
 let lastAutoRedirectedUrl = '';
 let playlistCheckDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let postUrlChangeTimer: ReturnType<typeof setTimeout> | null = null;
 let playlistClickListenerBound = false;
 let domObserver: MutationObserver | null = null;
 let lastObservedUrl = hasDom ? window.location.href : '';
@@ -891,13 +893,18 @@ function attachVideoListeners(video: HTMLVideoElement): void {
 
       console.log('[Syncine] 房主偵測到嚴重網路卡頓 (>5s)，廣播全房暫停');
       hostStallActive = true;
+      roomPlaybackState = 'PAUSED';
+      markLocalActiveAction();
       safeSendRuntimeMessage({
         type: 'BG_SYNC_STATE',
         data: {
           action: 'PAUSE',
           currentTime: video.currentTime,
+          playbackRate: video.playbackRate,
           paused: true,
-          timestamp: Date.now()
+          timestamp: Date.now(),
+          videoUrl: getCurrentTabCanonicalUrl(),
+          seq: lastAppliedSeq
         }
       });
     }, 5000);
@@ -919,13 +926,18 @@ function attachVideoListeners(video: HTMLVideoElement): void {
         !isCurrentPlatformAdPlaying()
       ) {
         console.log('[Syncine] 房主卡頓恢復，發送 PLAY 恢復全房');
+        roomPlaybackState = 'PLAYING';
+        markLocalActiveAction();
         safeSendRuntimeMessage({
           type: 'BG_SYNC_STATE',
           data: {
             action: 'PLAY',
             currentTime: video.currentTime,
+            playbackRate: video.playbackRate,
             paused: false,
-            timestamp: Date.now()
+            timestamp: Date.now(),
+            videoUrl: getCurrentTabCanonicalUrl(),
+            seq: lastAppliedSeq
           }
         });
       }
@@ -957,6 +969,7 @@ function attachVideoListeners(video: HTMLVideoElement): void {
         playbackRate: video.playbackRate,
         paused: video.paused,
         timestamp: Date.now(),
+        videoUrl: getCurrentTabCanonicalUrl(),
         seq: lastAppliedSeq
       }
     });
@@ -964,51 +977,112 @@ function attachVideoListeners(video: HTMLVideoElement): void {
 
   video.addEventListener('ended', () => {
     if (roomState.isInRoom && roomState.isHost && isPlaylistOrEpisodeSupported()) {
-      markPlaylistActionTriggered('Video Ended (Auto-Play Next Trigger)');
+      markPlaylistActionTriggered('Video Ended (Auto-Play Next Trigger)', true);
     }
   });
 }
 
 // ----------------------------------------------------
-// 6. 清單與上下集 (Next/Prev Episode) 自動跳轉同步管理 (嚴格依網域隔離)
+// 6. 清單與上下集 (Next/Prev Episode) 自動跳轉同步管理 (嚴格依網域隔離，含 Shadow DOM / MPA / 跨 Frame 意圖保留)
 // ----------------------------------------------------
+function getEffectiveLocation(): Location {
+  if (isAllowedPlayerFrame && parentTabUrl) {
+    try {
+      const parsed = new URL(parentTabUrl);
+      return parsed as unknown as Location;
+    } catch {
+      // 降級回 window.location
+    }
+  }
+  return window.location;
+}
+
 export function isPlaylistOrEpisodeSupported(): boolean {
   if (!hasDom) return false;
   try {
-    const adapter = resolvePlatformAdapter(window.location.hostname);
-    return adapter?.isPlaylistSupported ? adapter.isPlaylistSupported(window.location) : false;
+    const loc = getEffectiveLocation();
+    const adapter = resolvePlatformAdapter(loc.hostname || window.location.hostname);
+    return adapter?.isPlaylistSupported ? adapter.isPlaylistSupported(loc) : false;
   } catch {
     return false;
   }
 }
 
-export function markPlaylistActionTriggered(source: string): void {
-  lastPlaylistActionTime = Date.now();
-  console.log(`[Syncine Playlist] 捕捉到換集/切片觸發信號 (${source})`);
+export function markPlaylistActionTriggered(source: string, confirmedSupportedOverride?: boolean): void {
+  const now = Date.now();
+  const confirmedSupported =
+    typeof confirmedSupportedOverride === 'boolean' ? confirmedSupportedOverride : isPlaylistOrEpisodeSupported();
+  lastPlaylistActionTime = now;
+  lastPlaylistActionSupported = confirmedSupported;
+  console.log(`[Syncine Playlist] 捕捉到換集/切片觸發信號 (${source}, supported=${confirmedSupported})`);
+
+  // 持久化至 Background 專屬 chrome.storage.session（支援 MPA 整頁重載與 Crunchyroll 跨 Frame 同步）
+  if (roomState.isInRoom && roomState.isHost) {
+    const effectiveHost = hasDom ? getEffectiveLocation().hostname || window.location.hostname : '';
+    safeSendRuntimeMessage({
+      type: 'BG_MARK_PLAYLIST_INTENT',
+      payload: {
+        source,
+        hostname: effectiveHost,
+        timestamp: now,
+        confirmedSupported
+      }
+    });
+  }
 }
 
 export function clearPlaylistActionTrigger(): void {
   lastPlaylistActionTime = 0;
+  lastPlaylistActionSupported = false;
+  if (roomState.isInRoom && roomState.isHost) {
+    safeSendRuntimeMessage({ type: 'BG_CLEAR_PLAYLIST_INTENT' });
+  }
+}
+
+function elementMatchesSelector(el: any, selector: string): boolean {
+  if (!el) return false;
+  try {
+    if (typeof el.matches === 'function' && el.matches(selector)) return true;
+    if (typeof el.closest === 'function' && el.closest(selector)) return true;
+  } catch {
+    // 忽略非元素節點或無效選擇器例外
+  }
+  return false;
 }
 
 /**
- * 依據當前網站 hostname 匹配對應的上下集與清單 DOM 點擊事件（杜絕跨平台通用 class 誤觸）
+ * 依據當前網站 hostname 匹配對應的上下集與清單 DOM 點擊事件（杜絕跨平台通用 class 誤觸，支援 e.composedPath() 穿透 Shadow DOM）
  */
 export function matchPlaylistClickForHostname(
   hostname: string,
-  target: HTMLElement | null
+  target: HTMLElement | null,
+  composedPath?: EventTarget[]
 ): { matched: boolean; ignored: boolean; label?: string } {
-  if (!target || typeof target.closest !== 'function') {
-    return { matched: false, ignored: false };
-  }
   const adapter = resolvePlatformAdapter(hostname);
   if (!adapter) {
     return { matched: false, ignored: false };
   }
-  if (adapter.playlistClickSelector && target.closest(adapter.playlistClickSelector)) {
+
+  // 優先檢查 e.composedPath() 穿透開放式 Shadow DOM（解決 Disney+ / Apple TV+ 事件 retargeting）
+  if (Array.isArray(composedPath) && composedPath.length > 0) {
+    for (const node of composedPath) {
+      if (!node || typeof node !== 'object') continue;
+      if (adapter.playlistClickSelector && elementMatchesSelector(node, adapter.playlistClickSelector)) {
+        return { matched: true, ignored: false, label: adapter.playlistClickLabel };
+      }
+      if (adapter.playlistIgnoreSelector && elementMatchesSelector(node, adapter.playlistIgnoreSelector)) {
+        return { matched: false, ignored: true };
+      }
+    }
+  }
+
+  if (!target || (typeof target.closest !== 'function' && typeof target.matches !== 'function')) {
+    return { matched: false, ignored: false };
+  }
+  if (adapter.playlistClickSelector && elementMatchesSelector(target, adapter.playlistClickSelector)) {
     return { matched: true, ignored: false, label: adapter.playlistClickLabel };
   }
-  if (adapter.playlistIgnoreSelector && target.closest(adapter.playlistIgnoreSelector)) {
+  if (adapter.playlistIgnoreSelector && elementMatchesSelector(target, adapter.playlistIgnoreSelector)) {
     return { matched: false, ignored: true };
   }
   return { matched: false, ignored: false };
@@ -1023,9 +1097,12 @@ function initPlaylistClickListeners(): void {
     (e) => {
       if (!isSiteActive || !roomState.isInRoom || !roomState.isHost) return;
       const target = e.target as HTMLElement | null;
-      const result = matchPlaylistClickForHostname(window.location.hostname, target);
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
+      const effectiveHost = getEffectiveLocation().hostname || window.location.hostname;
+      const result = matchPlaylistClickForHostname(effectiveHost, target, path);
       if (result.matched && result.label) {
-        markPlaylistActionTriggered(result.label);
+        // 明確命中該平台之上下集／選集按鈕選擇器，即確認來源具備換集支援
+        markPlaylistActionTriggered(result.label, true);
       } else if (result.ignored) {
         clearPlaylistActionTrigger();
       }
@@ -1040,9 +1117,10 @@ function initPlaylistClickListeners(): void {
       if (
         window.location.hostname.includes('youtube.com') &&
         e.shiftKey &&
-        (e.key === 'N' || e.key === 'n' || e.key === 'P' || e.key === 'p')
+        (e.key === 'N' || e.key === 'n' || e.key === 'P' || e.key === 'p') &&
+        isPlaylistOrEpisodeSupported()
       ) {
-        markPlaylistActionTriggered('YouTube Shift+N/P Shortcut');
+        markPlaylistActionTriggered('YouTube Shift+N/P Shortcut', true);
       }
     },
     true
@@ -1064,15 +1142,19 @@ export function checkAndBroadcastPlaylistNavigation(source: string): void {
   const hasSupport = isPlaylistOrEpisodeSupported();
   // 若房間建立時位於平台首頁/目錄頁 (尚未鎖定任何具體影片)，房主點入第一部具體影片時應自動鎖定為房間目標並帶領觀眾進入
   const isInitialVideoLock = isNonVideoBrowsePage(roomState.currentUrl) && !isNonVideoBrowsePage(currentHref);
-  const isRecentAction = Date.now() - lastPlaylistActionTime < 15000 || isInitialVideoLock;
+  const hasRecentIntent = Date.now() - lastPlaylistActionTime < 15000;
+  // 嚴格條件化生效守衛：非首次鎖定時必須同時滿足「15 秒內觸發換集動作」且「來源頁或目標頁具備清單／選集支援」
+  const isRecentAction = (hasRecentIntent && (hasSupport || lastPlaylistActionSupported)) || isInitialVideoLock;
   if (!isRecentAction) {
     console.log(
-      `[Syncine Playlist] 忽略自動跳轉 (${source})：未偵測到上下集按鈕或播放清單選集觸發 (hasSupport=${hasSupport})，需透過手動推送切換`
+      `[Syncine Playlist] 忽略自動跳轉 (${source})：未偵測到有效上下集或播放清單選集觸發 (hasSupport=${hasSupport}, confirmed=${lastPlaylistActionSupported})，需透過手動推送切換`
     );
     return;
   }
 
   lastPlaylistActionTime = 0;
+  lastPlaylistActionSupported = false;
+  safeSendRuntimeMessage({ type: 'BG_CLEAR_PLAYLIST_INTENT' });
 
   const cleanTarget = getCanonicalVideoUrl(currentHref);
   if (!cleanTarget || cleanTarget === lastAutoRedirectedUrl) return;
@@ -1088,9 +1170,14 @@ export function checkAndBroadcastPlaylistNavigation(source: string): void {
       if (res?.success) {
         roomState.currentUrl = cleanTarget;
         console.log(`[Syncine Playlist] ✅ 全房換集跳轉廣播成功: ${cleanTarget}`);
+      } else if (lastAutoRedirectedUrl === cleanTarget) {
+        lastAutoRedirectedUrl = '';
       }
     })
     .catch((err) => {
+      if (lastAutoRedirectedUrl === cleanTarget) {
+        lastAutoRedirectedUrl = '';
+      }
       console.warn('[Syncine Playlist] 跳轉廣播失敗:', err);
     });
 }
@@ -1107,6 +1194,27 @@ function handleUrlOrVideoChange(triggerSource: string): void {
 // ----------------------------------------------------
 // 7. MutationObserver、Watchdog 與生命週期啟動
 // ----------------------------------------------------
+function schedulePostUrlChangeReconcile(): void {
+  if (postUrlChangeTimer) clearTimeout(postUrlChangeTimer);
+  postUrlChangeTimer = setTimeout(() => {
+    postUrlChangeTimer = null;
+    if (!isSiteActive) return;
+    const nextVideo = findVideoElement();
+    if (nextVideo) attachVideoListeners(nextVideo);
+    if (roomState.isInRoom) {
+      if (roomState.isHost) {
+        if (isCurrentActiveVideoTab()) {
+          startHeartbeat();
+        } else {
+          stopHeartbeat();
+        }
+      } else {
+        requestInitialSyncIfNeeded();
+      }
+    }
+  }, 800);
+}
+
 function initObserver(): void {
   if (!hasDom) return;
   const v = findVideoElement();
@@ -1120,23 +1228,7 @@ function initObserver(): void {
       if (window.location.href !== lastObservedUrl) {
         lastObservedUrl = window.location.href;
         handleUrlOrVideoChange('MutationObserver URL Change');
-
-        setTimeout(() => {
-          if (!isSiteActive) return;
-          const nextVideo = findVideoElement();
-          if (nextVideo) attachVideoListeners(nextVideo);
-          if (roomState.isInRoom) {
-            if (roomState.isHost) {
-              if (isCurrentActiveVideoTab()) {
-                startHeartbeat();
-              } else {
-                stopHeartbeat();
-              }
-            } else {
-              requestInitialSyncIfNeeded();
-            }
-          }
-        }, 800);
+        schedulePostUrlChangeReconcile();
       }
 
       const video = findVideoElement();
@@ -1163,12 +1255,24 @@ function queryInitialRoomState(): void {
     }
     if (res?.roomState) {
       roomState = {
+        roomId: res.roomState.roomId,
         isInRoom: true,
         isHost: res.roomState.isHost,
         allowGuestControl: res.roomState.allowGuestControl,
         currentUrl: res.roomState.currentUrl,
         guestAwaitingApproval: Boolean(res.roomState.guestAwaitingApproval)
       };
+      // MPA 整頁重載意圖還原（如巴哈姆特動畫瘋換集刷新後自 chrome.storage.session 還原並自動廣播）
+      if (
+        isTopFrame &&
+        roomState.isHost &&
+        res.pendingPlaylistIntent &&
+        typeof res.pendingPlaylistIntent.timestamp === 'number'
+      ) {
+        lastPlaylistActionTime = res.pendingPlaylistIntent.timestamp;
+        lastPlaylistActionSupported = Boolean(res.pendingPlaylistIntent.confirmedSupported ?? true);
+        handleUrlOrVideoChange(`MPA Restored Intent (${res.pendingPlaylistIntent.source || 'session'})`);
+      }
       if (roomState.isHost && isCurrentActiveVideoTab()) {
         startHeartbeat();
       } else {
@@ -1178,6 +1282,7 @@ function queryInitialRoomState(): void {
     } else {
       roomState = { isInRoom: false, isHost: false, allowGuestControl: false, guestAwaitingApproval: false };
       lastInitSyncKey = '';
+      lastAutoRedirectedUrl = '';
       hasReceivedInitialSync = false;
       clearInitSyncRetries();
       contentionDetector.reset();
@@ -1199,16 +1304,43 @@ function startSyncWatchdog(): void {
     if (isTopFrame && window.location.href !== lastObservedUrl) {
       lastObservedUrl = window.location.href;
       handleUrlOrVideoChange('Watchdog URL Change');
+      schedulePostUrlChangeReconcile();
     }
 
+    const isTargetHidden = Boolean(
+      targetVideo && (targetVideo.offsetWidth === 0 || targetVideo.offsetHeight === 0)
+    );
     const needsRebind =
       !targetVideo ||
       !targetVideo.isConnected ||
       isAdVideoElement(targetVideo) ||
       (!targetVideo.currentSrc && !targetVideo.getAttribute('src') && targetVideo.readyState === 0);
-    if (needsRebind) {
+
+    // 實證確認：Open ShadowRoot 內新增 <video> 不會觸發 document.body MutationObserver，且 play 事件 composed=false。
+    // 當既有 targetVideo 處於暫停或隱藏狀態（如背景預覽片殘留 DOM），Watchdog 主動探測是否有更佳之可見播放中/已載入正片可安全切綁。
+    const shouldProbeShadowUpgrade = !needsRebind && Boolean(targetVideo && (targetVideo.paused || isTargetHidden));
+
+    if (needsRebind || shouldProbeShadowUpgrade) {
       const v = findVideoElement();
-      if (v && v !== targetVideo) {
+      const isStrictlyBetterCandidate =
+        Boolean(v && v !== targetVideo) &&
+        (needsRebind ||
+          Boolean(
+            v &&
+              !v.paused &&
+              v.readyState >= 1 &&
+              v.offsetWidth > 0 &&
+              v.offsetHeight > 0
+          ) ||
+          Boolean(
+            v &&
+              isTargetHidden &&
+              v.offsetWidth > 0 &&
+              v.offsetHeight > 0 &&
+              (v.readyState >= 1 || Boolean(v.currentSrc || v.getAttribute('src')))
+          ));
+
+      if (v && isStrictlyBetterCandidate) {
         attachVideoListeners(v);
         if (roomState.isInRoom && roomState.isHost && isCurrentActiveVideoTab() && !heartbeatTimer) {
           startHeartbeat();
@@ -1235,6 +1367,8 @@ function activateContentScript(): void {
   initPassiveInteractionListeners();
   if (isTopFrame) {
     setupKeepAlivePort();
+  }
+  if (isTopFrame || isAllowedPlayerFrame) {
     initPlaylistClickListeners();
   }
   initObserver();
@@ -1246,8 +1380,13 @@ function deactivateContentScript(): void {
   isSiteActive = false;
   isInitialized = false;
   lastInitSyncKey = '';
+  lastAutoRedirectedUrl = '';
   hasReceivedInitialSync = false;
   clearInitSyncRetries();
+  if (postUrlChangeTimer) {
+    clearTimeout(postUrlChangeTimer);
+    postUrlChangeTimer = null;
+  }
   setUserSeekingState(false);
   contentionDetector.reset();
   stopHeartbeat();
@@ -1394,9 +1533,13 @@ export function bootstrapContentScript(): void {
         const roomChanged = Boolean(roomState.roomId && payload.roomId && roomState.roomId !== payload.roomId);
         const roleChanged = roomState.isInRoom && roomState.isHost !== Boolean(payload.isHost);
         if (roomChanged) {
+          lastAutoRedirectedUrl = '';
           resetAntiOscillationState();
         } else if (roleChanged) {
           pendingRemoteSeek = null;
+        }
+        if (lastAutoRedirectedUrl && payload.currentUrl && !isSameVideoOrWebsite(payload.currentUrl, lastAutoRedirectedUrl)) {
+          lastAutoRedirectedUrl = '';
         }
         roomState = {
           roomId: payload.roomId,
@@ -1424,6 +1567,7 @@ export function bootstrapContentScript(): void {
         roomPlaybackState = 'IDLE';
         lastSyncedTime = 0;
         lastInitSyncKey = '';
+        lastAutoRedirectedUrl = '';
         hasReceivedInitialSync = false;
         clearInitSyncRetries();
         hostStallActive = false;
@@ -1466,6 +1610,30 @@ export function bootstrapContentScript(): void {
       }
     } else if (type === 'CS_PERMISSION_UPDATED') {
       roomState.allowGuestControl = payload.allowGuestControl;
+    } else if (type === 'CS_PLAYLIST_INTENT_SYNCED') {
+      if (isTopFrame && roomState.isInRoom && roomState.isHost && typeof payload?.timestamp === 'number') {
+        lastPlaylistActionTime = Math.max(lastPlaylistActionTime, payload.timestamp);
+        lastPlaylistActionSupported = Boolean(payload?.confirmedSupported ?? true);
+        // 若頂層 SPA 網址已先於跨 Frame 意圖切換完成，立即補觸發導航檢查；若尚未切換則因 currentVideoId === roomVideoId 無副作用
+        handleUrlOrVideoChange('Cross-Frame Playlist Intent Synced');
+      }
+    } else if (type === 'CS_PARENT_URL_UPDATED') {
+      const nextParentUrl = payload?.parentTabUrl || request?.parentTabUrl;
+      if (isAllowedPlayerFrame && typeof nextParentUrl === 'string' && nextParentUrl) {
+        parentTabUrl = nextParentUrl;
+        if (roomState.isInRoom) {
+          if (roomState.isHost) {
+            if (isCurrentActiveVideoTab()) {
+              startHeartbeat();
+            } else {
+              stopHeartbeat();
+            }
+          } else {
+            lastInitSyncKey = '';
+            requestInitialSyncIfNeeded();
+          }
+        }
+      }
     } else if (type === 'SHOW_SECURITY_ALERT') {
       if (!isTopFrame) return false;
       const targetUrl = payload?.url || '';
