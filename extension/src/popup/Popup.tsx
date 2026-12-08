@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MessageSquarePlus } from 'lucide-react';
+import { Film, MessageSquarePlus, PanelRightOpen } from 'lucide-react';
 import {
   RoomStateInfo,
   ConnectionMode,
@@ -21,6 +21,7 @@ import {
 import { DEFAULT_SERVER_URL } from '../config';
 import { useTranslation } from '../locales';
 import { LanguageSelector } from '../components/LanguageSelector';
+import { ThemeSelector } from '../components/ThemeSelector';
 import { parseConnectionCode } from '../utils/connectionParser';
 import { CHROME_STORE_URL, PLATFORM_TAB_STATUS_KEY_MAP } from './constants';
 import { TabStatusBanner } from './components/TabStatusBanner';
@@ -32,8 +33,14 @@ import { IssueReportModal } from './components/IssueReportModal';
 import { buildUnifiedDiagnosticReport } from '../background/modules/diagnostics';
 import { sanitizeLog } from '../utils/sanitize';
 
-export default function Popup() {
+export interface PopupProps {
+  layout?: 'popup' | 'sidepanel';
+  onSwitchToLocalStream?: (joinRoomId?: string) => void;
+}
+
+export default function Popup({ layout = 'popup', onSwitchToLocalStream }: PopupProps = {}) {
   const { t, translateReturnCode, language } = useTranslation();
+  const isSidePanelLayout = layout === 'sidepanel';
 
   const [activeTab, setActiveTab] = useState<'create' | 'join'>('join');
   const [roomState, setRoomState] = useState<RoomStateInfo | null>(null);
@@ -450,7 +457,7 @@ export default function Popup() {
       isLegacy: parsed.isLegacy
     });
 
-    if (parsed.detectedType === 'P2P') {
+    if (parsed.detectedType === 'P2P' || parsed.detectedType === 'P2P_LOCAL_STREAM') {
       if (connectionMode !== 'P2P') setConnectionMode('P2P');
     } else if (parsed.detectedType === 'DEFAULT') {
       if (connectionMode !== 'DEFAULT') setConnectionMode('DEFAULT');
@@ -474,6 +481,20 @@ export default function Popup() {
     if (!parsed.roomId || !/^[A-Z0-9]{6}$/i.test(parsed.roomId)) {
       setLastErrorCode('ERR_INVALID_CODE');
       setErrorMessage(translateReturnCode('ERR_INVALID_CODE'));
+      return;
+    }
+
+    // Syncine 3.0.0 試驗：識別到 P2P-LS 本地放映室邀請碼時，直接導向本地放映室與右側列
+    if (parsed.detectedType === 'P2P_LOCAL_STREAM') {
+      if (onSwitchToLocalStream) {
+        onSwitchToLocalStream(parsed.roomId);
+      } else {
+        safeSendMessage({
+          type: 'BG_OPEN_THEATER',
+          payload: { role: 'guest', roomId: parsed.roomId, forceReload: true }
+        });
+        openSidePanelFromGesture();
+      }
       return;
     }
 
@@ -815,12 +836,46 @@ export default function Popup() {
     );
   };
 
+  const openSidePanelFromGesture = (initialTab?: 'web' | 'local') => {
+    if (initialTab && typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ syncine_sidepanel_initial_tab: initialTab });
+    }
+    const sidePanelApi = typeof chrome !== 'undefined' ? (chrome as any)?.sidePanel : undefined;
+    if (sidePanelApi?.open && chrome.windows?.getCurrent) {
+      chrome.windows.getCurrent((win) => {
+        if (typeof win?.id === 'number') {
+          sidePanelApi
+            .open({ windowId: win.id })
+            .then(() => {
+              if (!isSidePanelLayout) {
+                window.close();
+              }
+            })
+            .catch(() => {});
+        }
+      });
+    } else if (initialTab === 'local') {
+      safeSendMessage({ type: 'BG_OPEN_THEATER', payload: { role: 'host' } });
+    }
+  };
+
   const currentFooterMode = roomState ? roomState.mode : connectionMode;
+  const sidePanelLabels = (t as any).sidePanel || {
+    openSidePanelTooltip: '切換至右側常駐面板',
+    launchLocalStreamBtn: 'P2P 本地影片放映室（右側常駐）',
+    launchLocalStreamHint: '支援本機影片＋外掛字幕：畫面串流 / P2P 直傳雙模式'
+  };
 
   return (
-    <div className="w-[380px] bg-slate-900 text-slate-100 p-4 font-sans border border-slate-800 rounded-xl shadow-2xl flex flex-col justify-between min-h-[460px]">
+    <div
+      className={
+        isSidePanelLayout
+          ? 'w-full bg-sc-bg text-sc-text p-3.5 font-sans flex flex-col justify-between flex-1'
+          : 'w-[380px] bg-sc-bg text-sc-text p-4 font-sans border border-sc-border rounded-xl shadow-2xl flex flex-col justify-between min-h-[460px]'
+      }
+    >
       <div>
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3 gap-2">
+        <div className="flex items-center justify-between border-b border-sc-border pb-3 mb-3 gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             {isShowingSiteIcon ? (
               <div
@@ -853,7 +908,7 @@ export default function Popup() {
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <h1 className="font-bold text-base tracking-wide bg-gradient-to-r from-emerald-400 via-teal-300 to-sky-300 bg-clip-text text-transparent truncate">
+                <h1 className="font-bold text-base tracking-wide sc-brand-gradient truncate">
                   {t.app.name}
                 </h1>
                 <span
@@ -913,7 +968,20 @@ export default function Popup() {
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
+            <ThemeSelector />
             <LanguageSelector />
+            {!isSidePanelLayout && (
+              <button
+                type="button"
+                data-testid="btn-open-sidepanel"
+                onClick={() => openSidePanelFromGesture('web')}
+                title={sidePanelLabels.openSidePanelTooltip}
+                aria-label={sidePanelLabels.openSidePanelTooltip}
+                className="p-1.5 rounded-lg bg-sc-surface hover:bg-sc-surface-2 border border-sc-border text-sc-text-muted hover:text-sc-accent-text transition cursor-pointer shadow-sm"
+              >
+                <PanelRightOpen className="w-3.5 h-3.5" />
+              </button>
+            )}
             {roomState && (
               <span
                 className={`px-2.5 py-1 text-xs font-semibold rounded-full border shadow-sm ${
@@ -1055,11 +1123,34 @@ export default function Popup() {
             />
           </div>
         )}
+        {!isSidePanelLayout && !roomState && (
+          <button
+            type="button"
+            data-testid="btn-launch-local-stream"
+            onClick={() => openSidePanelFromGesture('local')}
+            className="mt-3 w-full p-2.5 rounded-xl bg-sc-surface hover:bg-sc-surface-2 border border-sc-border-strong transition flex items-center justify-between gap-2 text-left cursor-pointer group shadow-sm"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-sc-accent/15 border border-sc-accent/30 flex items-center justify-center flex-shrink-0">
+                <Film className="w-4 h-4 text-sc-accent-text" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-sc-text group-hover:text-sc-accent-text transition truncate">
+                  {sidePanelLabels.launchLocalStreamBtn}
+                </div>
+                <div className="text-[10px] text-sc-text-subtle truncate">
+                  {sidePanelLabels.launchLocalStreamHint}
+                </div>
+              </div>
+            </div>
+            <PanelRightOpen className="w-4 h-4 text-sc-accent-text flex-shrink-0" />
+          </button>
+        )}
       </div>
 
       <div
         data-store-url={CHROME_STORE_URL}
-        className="mt-4 pt-2.5 border-t border-slate-800/80 text-center text-[10px] text-slate-500 flex items-center justify-between gap-2"
+        className="mt-4 pt-2.5 border-t border-sc-border text-center text-[10px] text-slate-500 flex items-center justify-between gap-2"
       >
         <div className="flex items-center gap-2 min-w-0">
           <button

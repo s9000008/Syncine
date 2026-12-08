@@ -75,7 +75,12 @@ export function parseConnectionCode(
   const upper = trimmed.toUpperCase();
 
   // 1. 權威前綴優先檢查 (大小寫不拘)
-  if (upper.startsWith('P2P:')) {
+  if (upper.startsWith('P2P-LS:')) {
+    mode = 'P2P';
+    rawBody = trimmed.substring(7).trim();
+    isLegacy = false;
+    detectedType = 'P2P_LOCAL_STREAM';
+  } else if (upper.startsWith('P2P:')) {
     mode = 'P2P';
     rawBody = trimmed.substring(4).trim();
     isLegacy = false;
@@ -160,4 +165,12 @@ export function formatShareCode(
       return `DEF:${cleanRoomId}|${b64}`;
     }
   }
+}
+
+/**
+ * 格式化 Syncine 3.0.0 本地放映室 P2P 邀請碼 (P2P-LS:<RoomID>)
+ */
+export function formatLocalStreamShareCode(roomId: string): string {
+  const cleanRoomId = (roomId || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return `P2P-LS:${cleanRoomId}`;
 }

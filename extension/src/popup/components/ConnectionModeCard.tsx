@@ -160,6 +160,12 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
                     <span>{t.connectionModes.smartDetection?.p2pDetected}</span>
                   </div>
                 )}
+                {detectedCodeInfo.detectedType === 'P2P_LOCAL_STREAM' && (
+                  <div className="bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 w-full rounded-md p-1.5 flex items-center gap-1.5 shadow-sm">
+                    <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>{t.connectionModes.smartDetection?.p2pLocalStreamDetected || '已識別 P2P 本地放映室邀請碼，點擊加入將自動開啟放映室'}</span>
+                  </div>
+                )}
                 {detectedCodeInfo.detectedType === 'DEFAULT' && (
                   <div className="bg-teal-950/70 border border-teal-500/40 text-teal-300 w-full rounded-md p-1.5 flex items-center gap-1.5 shadow-sm">
                     <Server className="w-3.5 h-3.5 text-teal-400 shrink-0" />

@@ -481,6 +481,59 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
         p2pTransport.handleOffscreenMessage(type, payload);
         break;
       }
+
+      // Syncine 3.0.0 試驗：切換 Popup / Side Panel 預設行為
+      case 'BG_SET_UI_MODE': {
+        const preferSidePanel = Boolean(payload?.preferSidePanel);
+        const sidePanelApi = (chrome as any)?.sidePanel;
+        const persistAndReply = () => {
+          if (chrome.storage?.local) {
+            chrome.storage.local.set({ syncine_ui_mode: preferSidePanel ? 'sidepanel' : 'popup' });
+          }
+          sendResponse({ success: true, preferSidePanel });
+        };
+
+        if (sidePanelApi?.setPanelBehavior) {
+          sidePanelApi
+            .setPanelBehavior({ openPanelOnActionClick: preferSidePanel })
+            .then(persistAndReply)
+            .catch(() => persistAndReply());
+        } else {
+          persistAndReply();
+        }
+        return true;
+      }
+
+      // Syncine 3.0.0 試驗：開啟或聚焦內建本地放映室分頁 (theater.html)
+      case 'BG_OPEN_THEATER': {
+        const role = payload?.role === 'guest' ? 'guest' : 'host';
+        const mode = payload?.streamMode === 'FILE_TRANSFER' ? 'FILE_TRANSFER' : 'MEDIA_STREAM';
+        const roomId = typeof payload?.roomId === 'string' ? payload.roomId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : '';
+        const params = new URLSearchParams({ role, mode });
+        if (roomId) params.set('roomId', roomId);
+        const baseTheaterUrl = chrome.runtime.getURL('src/theater/index.html');
+        const targetUrl = `${baseTheaterUrl}?${params.toString()}`;
+
+        chrome.tabs.query({}, (tabs) => {
+          const existing = Array.isArray(tabs)
+            ? tabs.find((tab) => typeof tab.url === 'string' && tab.url.startsWith(baseTheaterUrl))
+            : undefined;
+
+          if (existing?.id) {
+            chrome.tabs.update(existing.id, { active: true, url: roomId || payload?.forceReload ? targetUrl : undefined }, (updatedTab) => {
+              if (updatedTab?.windowId) {
+                chrome.windows?.update?.(updatedTab.windowId, { focused: true }).catch?.(() => {});
+              }
+              sendResponse({ success: true, tabId: existing.id, url: targetUrl });
+            });
+          } else {
+            chrome.tabs.create({ url: targetUrl, active: true }, (createdTab) => {
+              sendResponse({ success: true, tabId: createdTab?.id, url: targetUrl });
+            });
+          }
+        });
+        return true;
+      }
     }
   });
 }

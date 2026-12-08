@@ -203,7 +203,7 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 100));
 
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
+      const verSpan = document.querySelector('[data-testid="version-badge"]');
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -308,7 +308,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
+      const verSpan = document.querySelector('[data-testid="version-badge"]');
       if (verSpan) {
         verSpan.click();
         verSpan.click();
@@ -1099,6 +1099,92 @@ async function runHeadlessUserPersonaTests() {
     assert(
       netflixPatternRes.bouncedActions === 0 && netflixPatternRes.conflictReports === 0,
       `[Netflix Cadmium Anti-Oscillation E2E] allowGuestControl=true 收到遠端跳轉後，250ms 內部 pause 與 400ms play 完全靜默吸收 (bounced=${netflixPatternRes.bouncedActions}, falseConflicts=${netflixPatternRes.conflictReports})`
+    );
+
+    // ----------------------------------------------------
+    // 模組 10: Syncine 3.0.0 主題跨頁同步、Side Panel 與 Local Theater 真實渲染 E2E
+    // ----------------------------------------------------
+    console.log('\n--- [模組 10] Syncine 3.0.0 系統主題、右側常駐面板與本地放映室實機 E2E ---');
+    const v3Errors = [];
+    const trackErrors = (page, label) => {
+      page.on('pageerror', (err) => v3Errors.push(`${label}: ${err?.message || err}`));
+    };
+
+    const popupV3Page = await browserA.newPage();
+    trackErrors(popupV3Page, 'popup');
+    await popupV3Page.goto(`chrome-extension://${extIdA}/src/popup/index.html`, { waitUntil: 'networkidle0' });
+    await popupV3Page.waitForSelector('[data-testid="theme-selector-btn"]');
+    await popupV3Page.click('[data-testid="theme-selector-btn"]');
+    await popupV3Page.waitForSelector('[data-testid="theme-appearance-light"]');
+    await popupV3Page.click('[data-testid="theme-appearance-light"]');
+    await popupV3Page.click('[data-testid="theme-accent-ocean"]');
+    await new Promise((r) => setTimeout(r, 150));
+
+    const popupThemeRes = await popupV3Page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      accent: document.documentElement.dataset.accent,
+      hasSidePanelBtn: Boolean(document.querySelector('[data-testid="btn-open-sidepanel"]')),
+      hasLocalStreamBtn: Boolean(document.querySelector('[data-testid="btn-launch-local-stream"]'))
+    }));
+    assert(
+      popupThemeRes.theme === 'light' &&
+        popupThemeRes.accent === 'ocean' &&
+        popupThemeRes.hasSidePanelBtn &&
+        popupThemeRes.hasLocalStreamBtn,
+      '[v3.0.0 Popup E2E] 主題切換器成功切換淺色+海洋藍，並呈現右側常駐面板與本地放映室啟動入口'
+    );
+
+    const sidePanelPage = await browserA.newPage();
+    trackErrors(sidePanelPage, 'sidepanel');
+    await sidePanelPage.goto(`chrome-extension://${extIdA}/src/sidepanel/index.html`, { waitUntil: 'networkidle0' });
+    await sidePanelPage.waitForSelector('[data-testid="sidepanel-tab-local"]');
+    await sidePanelPage.click('[data-testid="sidepanel-tab-local"]');
+    await sidePanelPage.waitForSelector('[data-testid="sidepanel-mode-file"]');
+    await sidePanelPage.click('[data-testid="sidepanel-mode-file"]');
+    await new Promise((r) => setTimeout(r, 150));
+
+    const sidePanelRes = await sidePanelPage.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      accent: document.documentElement.dataset.accent,
+      hasOpenTheaterBtn: Boolean(document.querySelector('[data-testid="sidepanel-open-theater-btn"]')),
+      hasJoinInput: Boolean(document.querySelector('[data-testid="sidepanel-local-join-input"]'))
+    }));
+    assert(
+      sidePanelRes.theme === 'light' &&
+        sidePanelRes.accent === 'ocean' &&
+        sidePanelRes.hasOpenTheaterBtn &&
+        sidePanelRes.hasJoinInput,
+      '[v3.0.0 SidePanel E2E] 右側面板自動同步淺色+海洋藍主題，並完整渲染雙模式 P2P 本地串流控制區'
+    );
+
+    const theaterPage = await browserA.newPage();
+    trackErrors(theaterPage, 'theater');
+    await theaterPage.goto(`chrome-extension://${extIdA}/src/theater/index.html?role=host&mode=MEDIA_STREAM`, {
+      waitUntil: 'networkidle0'
+    });
+    await theaterPage.waitForSelector('[data-testid="theater-mode-file-btn"]');
+    await theaterPage.click('[data-testid="theater-mode-file-btn"]');
+    await new Promise((r) => setTimeout(r, 200));
+
+    const theaterRes = await theaterPage.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      accent: document.documentElement.dataset.accent,
+      hasPickVideo: Boolean(document.querySelector('[data-testid="theater-pick-video-btn"]')),
+      hasPickSub: Boolean(document.querySelector('[data-testid="theater-pick-subtitle-btn"]')),
+      hasCreateBtn: Boolean(document.querySelector('[data-testid="theater-create-room-btn"]'))
+    }));
+    assert(
+      theaterRes.theme === 'light' &&
+        theaterRes.accent === 'ocean' &&
+        theaterRes.hasPickVideo &&
+        theaterRes.hasPickSub &&
+        theaterRes.hasCreateBtn,
+      '[v3.0.0 Theater E2E] 獨立本地放映室自動同步主題並完整渲染影片/字幕選取、雙模式切換與 P2P 建房控制'
+    );
+
+    assert(
+      v3Errors.length === 0,
+      `[v3.0.0 Zero Runtime Errors] Popup / Side Panel / Theater 實機載入零 Uncaught Console Error (errors=${v3Errors.length})`
     );
   } finally {
     if (browserA) await browserA.close();

@@ -866,3 +866,109 @@ export interface NavigateToRoomVideoRes {
 * **標準狀態碼**：`PASS`、`FAIL`、`N/A`、`BLOCKED_GEO`（地區版權封鎖）、`BLOCKED_BOT_CHECK`（反機器人／驗證挑戰）、`BLOCKED_AUTH`（需登入）、`BLOCKED_DRM`（缺乏 DRM 解碼環境）。
 * **合規紅線**：測試腳本嚴禁繞過 CAPTCHA、反機器人挑戰或權限／登入驗證，遇阻擋即精準回報 `BLOCKED_*` 狀態碼。
 * **開源隱私脫敏**：報表與截圖統一輸出於 `extension/e2e-reports/`（納入 `.gitignore`），報表內容一律遮蔽完整房號與 URL Query 敏感參數。
+
+---
+
+## 14. Syncine 3.0.0 試驗規格：雙模式 P2P 本地放映室、右側常駐面板與多主題系統 (Experimental v3.0.0)
+
+> [!NOTE]
+> 本章節僅適用於 `feature/v3.0.0-experimental` 試驗分支之先行開發功能；2.x 主線仍獨立持續維護與發布。所有新增能力均 100% 遵守第 5.4 節零擴權原則與第 12 章禁止遠端程式碼政策，詳見架構決策記錄 [ADR-0001](docs/adr/ADR-0001-v3-p2p-local-streaming-sidepanel-theme.md)。
+
+### 14.1 系統跟隨與多色系主題系統 (Theme & Color Palette Specification)
+1. **外觀模式 (`AppearanceMode`)**：支援 `'system' | 'light' | 'dark'`，**預設為 `'system'`**，自動偵測並即時監聽作業系統 `prefers-color-scheme`。
+2. **內建 5 組色系配色 (`ThemeAccentId`)**：
+   - `emerald`（翡翠綠 — 經典預設）
+   - `ocean`（海洋蔚藍）
+   - `violet`（星夜紫羅蘭）
+   - `rose`（珊瑚玫瑰）
+   - `amber`（暖陽琥珀）
+3. **跨頁面即時同步與持久化**：
+   - 偏好物件 `{ appearance, accent }` 儲存於 `chrome.storage.local`（Key: `syncine_theme_preference`）。
+   - DOM 根節點統一套用 `data-theme="light|dark"` 與 `data-accent="<accent>"`，Popup、Side Panel、Theater 三頁面監聽 `chrome.storage.onChanged` 即時同步換色。
+
+### 14.2 Chrome Side Panel 右側常駐 UI 規範
+1. **零警告權限宣告**：`manifest.json` 新增 `"sidePanel"` 權限與 `"side_panel": { "default_path": "src/sidepanel/index.html" }`，不觸發 Chrome Web Store 權限停用警告。
+2. **Popup ⇄ Side Panel 雙模切換**：
+   - 一般網頁同步維持 Popup 體驗，同時於面板 Header 提供一鍵「切換右側常駐面板」按鈕（於 User Gesture 內同步調用 `chrome.sidePanel.open({ windowId })` 並關閉 Popup）。
+   - Side Panel 內部採雙分頁架構：**「網頁同步 (Web Sync)」**（完整複用 `Popup` 網頁同步元件與狀態）與 **「P2P 本地放映室 (Local Stream)」**（常駐選檔、模式切換、審核、碼率/傳輸監控與字幕調整）。
+   - 提供 `BG_SET_UI_MODE` 切換點擊套件圖示行為（`openPanelOnActionClick: true | false`），確保開啟本地選檔視窗不因失焦銷毀面板。
+
+### 14.3 雙模式 P2P 本地放映室 (`theater.html`) 與字幕引擎規範
+本地串流房間由擴充套件內建獨立放映室分頁 `src/theater/index.html` 直接承載本地 `File`、`<video>` 與 `LocalStreamPeerManager`，不繞經既有 2.x `Offscreen Document`，完全隔離 `WEB_SYNC` 房間與外部 URL 白名單。
+
+1. **房間類型與串流模式契約**：
+   ```typescript
+   export type RoomType = 'WEB_SYNC' | 'LOCAL_STREAM';
+   export type LocalStreamMode = 'MEDIA_STREAM' | 'FILE_TRANSFER';
+   export type MediaCaptureSource = 'VIDEO_ELEMENT' | 'DISPLAY_MEDIA';
+   ```
+   - 本地串流分享碼格式：`P2P-LS:<6碼房號>`（PeerJS 命名空間 `syncine-ls-<RoomID>`），與一般網頁同步 `P2P:<RoomID>` 明確隔離，並支援於 Popup / Side Panel 貼入後自動識別並導向本地放映室加入流程。
+   - **安全紅線**：本地串流強制限定純 P2P 傳輸，**嚴禁降級連線至官方 Fly.io 中繼伺服器**；針對對稱型 NAT 僅提供進階使用者選填自架 TURN 伺服器憑證（僅存於 `chrome.storage.local`，嚴禁寫入診斷報告或任何 Log）。
+
+2. **模式 1：視窗畫面串流分享 (`MEDIA_STREAM`)**：
+   - 房主於 `theater.html` 載入本地影音檔＋外掛字幕後，預設以 `video.captureStream()`（或選配 `navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })` 擷取分頁／視窗畫面）透過 PeerJS `MediaConnection` 星狀推送給已核准之觀眾（建議人數上限 5 人）。
+   - 透過 `RTCRtpSender.setParameters()` 支援動態調整碼率上限（`2.5 / 5 / 8 Mbps`）與解析度縮放（`720p / 1080p`）；換片時以 `replaceTrack()` 無縫切換。
+   - 載入本地影片後自動檢查音訊軌解碼能力，若偵測無音訊軌或疑似不支援之 AC3/DTS 編碼即呈現提示 (`ERR_AUDIO_CODEC_UNSUPPORTED`)。
+
+3. **模式 2：P2P 資源直傳分享 (`FILE_TRANSFER`)**：
+   - 房主於 `theater.html` 選取本地影音檔＋外掛字幕，透過 `RTCDataChannel` 二進位分塊（固定 `64KB` chunk + `8-byte` Big-Endian Header：`[4-byte transferId][4-byte chunkIndex]`）搭配背壓流控（`bufferedAmount` 高水位 `4MB` 暫停、低水位 `1MB` 恢復）直接發送原始檔案給已核准觀眾。
+   - 觀眾端雙軌播放引擎：
+     - **軌道 2A (MSE Progressive)**：WebM 或經支援之 Fragmented MP4 優先嘗試 `MediaSource` + `SourceBuffer` 邊收邊播。
+     - **軌道 2B (OPFS / Blob 無損播放)**：一般 MP4 / 大檔寫入瀏覽器 Origin Private File System（不佔系統 RAM，離房／關閉分頁自動刪除暫存），不支援 OPFS 時安全降級至記憶體 Blob；載入完成後與房主透過共用權威定序引擎（`shared/syncSequencer.ts`）進行 Play / Pause / Seek / Heartbeat 100% 原畫質同步。
+
+4. **外掛字幕分離傳輸與向量渲染引擎**：
+   - 純本地 TypeScript 解析 `.srt`、`.vtt`、`.ass`/`.ssa`（清除控制標籤與危險 HTML，杜絕 XSS，禁止 `dangerouslySetInnerHTML`）。
+   - 透過 `DataChannel` 一次性同步結構化 `SubtitleCue[]`，播放期間由房主定期廣播 `SUBTITLE_TIMECODE`（`200ms`），觀眾端於向量字幕層渲染，支援開關、字級縮放、背景透明度與時間偏移微調（`±0.5s`）。
+
+5. **本地串流專屬 DataChannel 契約與 ReturnCode**：
+   ```typescript
+   export interface SubtitleCue {
+     start: number; // 秒
+     end: number;   // 秒
+     text: string;  // 已淨化之純文字（支援換行）
+   }
+
+   export interface LocalStreamFileMeta {
+     transferId: number;
+     fileName: string; // 僅作顯示用途，寫入日誌時須遮蔽
+     fileSize: number;
+     mimeType: string;
+     chunkSize: number;
+     totalChunks: number;
+   }
+
+   export type LocalStreamDataMessage =
+     | { type: 'LS_JOIN_REQUEST'; guestName: string; timestamp?: number }
+     | {
+         type: 'LS_JOIN_APPROVED';
+         roomId: string;
+         streamMode: LocalStreamMode;
+         allowGuestControl: boolean;
+         memberCount: number;
+         hasSubtitle: boolean;
+         fileMeta?: LocalStreamFileMeta;
+       }
+     | { type: 'LS_JOIN_REJECTED'; reason: string }
+     | { type: 'LS_MODE_CHANGED'; streamMode: LocalStreamMode }
+     | { type: 'LS_SUBTITLE_SYNC'; title: string; cues: SubtitleCue[]; offsetSec: number }
+     | { type: 'LS_SUBTITLE_CLEAR' }
+     | { type: 'LS_SUBTITLE_TIMECODE'; currentTime: number; paused: boolean; playbackRate: number; timestamp: number }
+     | { type: 'LS_FILE_OFFER'; meta: LocalStreamFileMeta }
+     | { type: 'LS_FILE_ACCEPT'; transferId: number; resumeFromChunk?: number }
+     | { type: 'LS_FILE_COMPLETE'; transferId: number; totalChunks: number }
+     | { type: 'LS_FILE_ABORT'; transferId: number; reason?: string }
+     | { type: 'LS_SYNC_STATE'; data: SyncData }
+     | { type: 'LS_SYNC_SEQ_ACK'; seq: number; action?: 'PLAY' | 'PAUSE' | 'SEEK'; currentTime?: number; paused?: boolean }
+     | { type: 'LS_TOGGLE_PERMISSION'; allowGuestControl: boolean }
+     | { type: 'LS_MEMBER_COUNT_UPDATE'; count: number }
+     | { type: 'LS_ROOM_CLOSED'; reason?: 'HOST_LEFT' }
+     | { type: 'LS_GUEST_LEFT' };
+   ```
+   - **新增標準 ReturnCode**（完整同步至四語系 `zh-TW` / `en-US` / `ja-JP` / `zh-CN`）：
+     - `ERR_LOCAL_STREAM_P2P_ONLY`
+     - `ERR_MEDIA_CAPTURE_FAILED`
+     - `ERR_AUDIO_CODEC_UNSUPPORTED`
+     - `ERR_FILE_TRANSFER_FAILED`
+     - `ERR_STORAGE_QUOTA_EXCEEDED`
+     - `ERR_SUBTITLE_PARSE_FAILED`
+

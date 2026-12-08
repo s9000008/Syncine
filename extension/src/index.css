@@ -2,10 +2,244 @@
 @tailwind components;
 @tailwind utilities;
 
+/* =========================================================
+ * Syncine 3.0.0 語意化主題與多色系系統 (Semantic Theme Tokens)
+ * 支援：跟隨系統 (prefers-color-scheme) / 淺色 / 深色 + 5 色系
+ * ========================================================= */
+
+:root,
+:root[data-theme="dark"] {
+  --sc-bg: 15 23 42;             /* slate-900 */
+  --sc-surface: 30 41 59;        /* slate-800 */
+  --sc-surface-2: 51 65 85;      /* slate-700 */
+  --sc-surface-deep: 2 6 23;     /* slate-950 */
+  --sc-border: 30 41 59;         /* slate-800 */
+  --sc-border-strong: 51 65 85;  /* slate-700 */
+  --sc-text: 248 250 252;        /* slate-50 */
+  --sc-text-muted: 203 213 225;  /* slate-300 */
+  --sc-text-subtle: 148 163 184; /* slate-400 */
+
+  /* 預設 Emerald 配色 */
+  --sc-accent: 16 185 129;       /* emerald-500 */
+  --sc-accent-hover: 5 150 105;  /* emerald-600 */
+  --sc-accent-soft: 6 78 59;     /* emerald-950 */
+  --sc-accent-text: 52 211 153;  /* emerald-400 */
+  --sc-accent-2: 20 184 166;     /* teal-500 */
+  --sc-accent-2-hover: 13 148 136;
+  --sc-accent-2-text: 45 212 191;
+}
+
+:root[data-theme="light"] {
+  --sc-bg: 248 250 252;          /* slate-50 */
+  --sc-surface: 255 255 255;     /* white */
+  --sc-surface-2: 241 245 249;   /* slate-100 */
+  --sc-surface-deep: 241 245 249;/* slate-100 */
+  --sc-border: 226 232 240;      /* slate-200 */
+  --sc-border-strong: 203 213 225;/* slate-300 */
+  --sc-text: 15 23 42;           /* slate-900 */
+  --sc-text-muted: 51 65 85;     /* slate-700 */
+  --sc-text-subtle: 100 116 139; /* slate-500 */
+
+  --sc-accent: 5 150 105;        /* emerald-600 */
+  --sc-accent-hover: 4 120 87;   /* emerald-700 */
+  --sc-accent-soft: 236 253 245; /* emerald-50 */
+  --sc-accent-text: 4 120 87;    /* emerald-700 */
+  --sc-accent-2: 13 148 136;     /* teal-600 */
+  --sc-accent-2-hover: 15 118 110;
+  --sc-accent-2-text: 15 118 110;
+}
+
+/* 5 組色彩主題搭配 (Accent Palettes) */
+:root[data-accent="ocean"] {
+  --sc-accent: 37 99 235;
+  --sc-accent-hover: 29 78 216;
+  --sc-accent-soft: 23 37 84;
+  --sc-accent-text: 96 165 250;
+  --sc-accent-2: 8 145 178;
+  --sc-accent-2-hover: 14 116 144;
+  --sc-accent-2-text: 34 211 238;
+}
+:root[data-theme="light"][data-accent="ocean"] {
+  --sc-accent-soft: 239 246 255;
+  --sc-accent-text: 29 78 216;
+  --sc-accent-2-text: 14 116 144;
+}
+
+:root[data-accent="violet"] {
+  --sc-accent: 124 58 237;
+  --sc-accent-hover: 109 40 217;
+  --sc-accent-soft: 46 16 101;
+  --sc-accent-text: 167 139 250;
+  --sc-accent-2: 147 51 234;
+  --sc-accent-2-hover: 126 34 206;
+  --sc-accent-2-text: 192 132 252;
+}
+:root[data-theme="light"][data-accent="violet"] {
+  --sc-accent-soft: 245 243 255;
+  --sc-accent-text: 109 40 217;
+  --sc-accent-2-text: 126 34 206;
+}
+
+:root[data-accent="rose"] {
+  --sc-accent: 225 29 72;
+  --sc-accent-hover: 190 18 60;
+  --sc-accent-soft: 76 5 25;
+  --sc-accent-text: 251 113 133;
+  --sc-accent-2: 219 39 119;
+  --sc-accent-2-hover: 190 24 93;
+  --sc-accent-2-text: 244 114 182;
+}
+:root[data-theme="light"][data-accent="rose"] {
+  --sc-accent-soft: 255 241 242;
+  --sc-accent-text: 190 18 60;
+  --sc-accent-2-text: 190 24 93;
+}
+
+:root[data-accent="amber"] {
+  --sc-accent: 217 119 6;
+  --sc-accent-hover: 180 83 9;
+  --sc-accent-soft: 69 26 3;
+  --sc-accent-text: 251 191 36;
+  --sc-accent-2: 234 88 12;
+  --sc-accent-2-hover: 194 65 12;
+  --sc-accent-2-text: 251 146 60;
+}
+:root[data-theme="light"][data-accent="amber"] {
+  --sc-accent-soft: 255 251 235;
+  --sc-accent-text: 180 83 9;
+  --sc-accent-2-text: 194 65 12;
+}
+
 body {
   font-family: 'PingFang TC', 'Microsoft JhengHei', system-ui, -apple-system, sans-serif;
   margin: 0;
   padding: 0;
-  background-color: #0f172a;
-  color: #f8fafc;
+  background-color: rgb(var(--sc-bg));
+  color: rgb(var(--sc-text));
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* =========================================================
+ * 既定 2.x 元件淺色主題與多色系平滑橋接層
+ * 確保 Popup / ActiveRoomPanel / ConnectionModeCard / TabStatusBanner
+ * 零破壞自動響應 System / Light / Dark 與 5 色系主題
+ * ========================================================= */
+
+[data-theme="light"] .bg-slate-900,
+[data-theme="light"] .bg-slate-900\/90,
+[data-theme="light"] .bg-slate-900\/80,
+[data-theme="light"] .bg-slate-900\/70 {
+  background-color: rgb(var(--sc-bg)) !important;
+}
+
+[data-theme="light"] .bg-slate-950,
+[data-theme="light"] .bg-slate-950\/80,
+[data-theme="light"] .bg-slate-950\/60 {
+  background-color: rgb(var(--sc-surface-deep)) !important;
+}
+
+[data-theme="light"] .bg-slate-800,
+[data-theme="light"] .bg-slate-800\/90,
+[data-theme="light"] .bg-slate-800\/80,
+[data-theme="light"] .bg-slate-800\/50 {
+  background-color: rgb(var(--sc-surface)) !important;
+}
+
+[data-theme="light"] .hover\:bg-slate-700\/90:hover,
+[data-theme="light"] .hover\:bg-slate-700:hover {
+  background-color: rgb(var(--sc-surface-2)) !important;
+}
+
+[data-theme="light"] .border-slate-800,
+[data-theme="light"] .border-slate-800\/80 {
+  border-color: rgb(var(--sc-border)) !important;
+}
+
+[data-theme="light"] .border-slate-700,
+[data-theme="light"] .border-slate-700\/80,
+[data-theme="light"] .border-slate-700\/60 {
+  border-color: rgb(var(--sc-border-strong)) !important;
+}
+
+[data-theme="light"] .text-slate-100,
+[data-theme="light"] .text-slate-200 {
+  color: rgb(var(--sc-text)) !important;
+}
+
+[data-theme="light"] .text-slate-300 {
+  color: rgb(var(--sc-text-muted)) !important;
+}
+
+[data-theme="light"] .text-slate-400,
+[data-theme="light"] .text-slate-500 {
+  color: rgb(var(--sc-text-subtle)) !important;
+}
+
+/* 讓非預設色系同步映射主要強調按鈕與文字 */
+[data-accent]:not([data-accent="emerald"]) .bg-emerald-600 {
+  background-color: rgb(var(--sc-accent)) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .hover\:bg-emerald-500:hover {
+  background-color: rgb(var(--sc-accent-hover)) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .bg-teal-600 {
+  background-color: rgb(var(--sc-accent-2)) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .hover\:bg-teal-500:hover {
+  background-color: rgb(var(--sc-accent-2-hover)) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .text-emerald-400,
+[data-accent]:not([data-accent="emerald"]) .text-emerald-300 {
+  color: rgb(var(--sc-accent-text)) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .text-teal-400,
+[data-accent]:not([data-accent="emerald"]) .text-teal-300 {
+  color: rgb(var(--sc-accent-2-text)) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .border-emerald-500\/30,
+[data-accent]:not([data-accent="emerald"]) .border-emerald-500\/40 {
+  border-color: rgb(var(--sc-accent) / 0.4) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .bg-emerald-600\/20,
+[data-accent]:not([data-accent="emerald"]) .bg-emerald-500\/10 {
+  background-color: rgb(var(--sc-accent) / 0.14) !important;
+}
+[data-accent]:not([data-accent="emerald"]) .focus\:border-teal-500:focus,
+[data-accent]:not([data-accent="emerald"]) .focus\:border-emerald-500:focus {
+  border-color: rgb(var(--sc-accent)) !important;
+}
+
+/* 淺色模式下修正高亮度文字對比度 */
+[data-theme="light"] .text-emerald-400,
+[data-theme="light"] .text-emerald-300 {
+  color: rgb(var(--sc-accent-text)) !important;
+}
+[data-theme="light"] .text-teal-400,
+[data-theme="light"] .text-teal-300 {
+  color: rgb(var(--sc-accent-2-text)) !important;
+}
+[data-theme="light"] .bg-emerald-950\/70,
+[data-theme="light"] .bg-teal-950\/70 {
+  background-color: rgb(var(--sc-accent-soft)) !important;
+}
+[data-theme="light"] .bg-indigo-600\/25 {
+  background-color: rgb(79 70 229 / 0.12) !important;
+}
+[data-theme="light"] .text-indigo-200,
+[data-theme="light"] .text-indigo-300,
+[data-theme="light"] .text-indigo-400 {
+  color: rgb(67 56 202) !important;
+}
+[data-theme="light"] .bg-amber-950\/40 {
+  background-color: rgb(254 243 199) !important;
+}
+[data-theme="light"] .text-amber-300 {
+  color: rgb(180 83 9) !important;
+}
+
+.sc-brand-gradient {
+  background-image: linear-gradient(90deg, rgb(var(--sc-accent-text)), rgb(var(--sc-accent-2-text)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }

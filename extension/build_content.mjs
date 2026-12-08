@@ -113,6 +113,13 @@ if (fs.existsSync(manifestFile) && fs.existsSync(srcManifestFile)) {
     }
   }
 
+  if (srcManifest.side_panel) {
+    manifest.side_panel = srcManifest.side_panel;
+  }
+  if (srcManifest.version_name) {
+    manifest.version_name = srcManifest.version_name;
+  }
+
   fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
   console.log(`✅ Content Script 與 Bridges IIFE 封裝完成！（已清理 ${removedCount} 個冗餘 CRXJS Loader 產物）`);
 }

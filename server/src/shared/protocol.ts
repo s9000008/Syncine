@@ -13,7 +13,67 @@ export {
 
 export type ConnectionMode = 'DEFAULT' | 'CUSTOM_IP' | 'P2P';
 
-export type DetectedShareCodeType = 'P2P' | 'DEFAULT' | 'CUSTOM_IP' | 'LEGACY_RAW' | 'LEGACY_COMPOSITE';
+export type RoomType = 'WEB_SYNC' | 'LOCAL_STREAM';
+
+export type LocalStreamMode = 'MEDIA_STREAM' | 'FILE_TRANSFER';
+
+export type MediaCaptureSource = 'VIDEO_ELEMENT' | 'DISPLAY_MEDIA';
+
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface LocalStreamFileMeta {
+  transferId: number;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  chunkSize: number;
+  totalChunks: number;
+}
+
+export interface CustomIceServerConfig {
+  urls: string;
+  username?: string;
+  credential?: string;
+}
+
+export type LocalStreamDataMessage =
+  | { type: 'LS_JOIN_REQUEST'; guestName: string; timestamp?: number }
+  | {
+      type: 'LS_JOIN_APPROVED';
+      roomId: string;
+      streamMode: LocalStreamMode;
+      allowGuestControl: boolean;
+      memberCount: number;
+      hasSubtitle: boolean;
+      fileMeta?: LocalStreamFileMeta;
+    }
+  | { type: 'LS_JOIN_REJECTED'; reason: string }
+  | { type: 'LS_MODE_CHANGED'; streamMode: LocalStreamMode }
+  | { type: 'LS_SUBTITLE_SYNC'; title: string; cues: SubtitleCue[]; offsetSec: number }
+  | { type: 'LS_SUBTITLE_CLEAR' }
+  | { type: 'LS_SUBTITLE_TIMECODE'; currentTime: number; paused: boolean; playbackRate: number; timestamp: number }
+  | { type: 'LS_FILE_OFFER'; meta: LocalStreamFileMeta }
+  | { type: 'LS_FILE_ACCEPT'; transferId: number; resumeFromChunk?: number }
+  | { type: 'LS_FILE_COMPLETE'; transferId: number; totalChunks: number }
+  | { type: 'LS_FILE_ABORT'; transferId: number; reason?: string }
+  | { type: 'LS_SYNC_STATE'; data: SyncData }
+  | { type: 'LS_SYNC_SEQ_ACK'; seq: number; action?: 'PLAY' | 'PAUSE' | 'SEEK'; currentTime?: number; paused?: boolean }
+  | { type: 'LS_TOGGLE_PERMISSION'; allowGuestControl: boolean }
+  | { type: 'LS_MEMBER_COUNT_UPDATE'; count: number }
+  | { type: 'LS_ROOM_CLOSED'; reason?: 'HOST_LEFT' }
+  | { type: 'LS_GUEST_LEFT' };
+
+export type DetectedShareCodeType =
+  | 'P2P'
+  | 'P2P_LOCAL_STREAM'
+  | 'DEFAULT'
+  | 'CUSTOM_IP'
+  | 'LEGACY_RAW'
+  | 'LEGACY_COMPOSITE';
 
 export interface ParsedConnectionInfo {
   roomId: string;
@@ -101,6 +161,8 @@ export interface RoomStateInfo {
   serverUrl: string;
   currentUrl?: string;
   mode?: ConnectionMode;
+  roomType?: RoomType;
+  localStreamMode?: LocalStreamMode;
   p2pStatus?: P2PStatus;
   connectionStatus?: ConnectionStatus;
   connectedPeerCount?: number;
@@ -275,7 +337,11 @@ export interface ExtensionMessage {
     | 'BG_CLEAR_PLAYLIST_INTENT'
     | 'CS_PLAYLIST_INTENT_SYNCED'
     | 'CS_PARENT_URL_UPDATED'
-    | 'OFFSCREEN_GET_DIAGNOSTIC';
+    | 'OFFSCREEN_GET_DIAGNOSTIC'
+    // Syncine 3.0.0 試驗：Side Panel 與本地放映室訊息
+    | 'BG_SET_UI_MODE'
+    | 'BG_OPEN_THEATER'
+    | 'BG_LOCAL_STREAM_STATE';
   payload?: any;
   targetPeerId?: string;
 }

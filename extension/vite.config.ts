@@ -19,7 +19,7 @@ if (manifest.version !== pkg.version) {
 export default defineConfig({
   plugins: [
     react(),
-    crx({ manifest: { ...manifest, version: pkg.version } }),
+    crx({ manifest: { ...(manifest as any), version: pkg.version } }),
   ],
   esbuild: {
     pure: ['console.log', 'console.debug']
@@ -29,7 +29,9 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        offscreen: resolve(__dirname, 'src/offscreen/index.html')
+        offscreen: resolve(__dirname, 'src/offscreen/index.html'),
+        sidepanel: resolve(__dirname, 'src/sidepanel/index.html'),
+        theater: resolve(__dirname, 'src/theater/index.html')
       }
     }
   }
