@@ -14,7 +14,7 @@ if (!fs.existsSync(sharedDir)) {
 }
 
 fs.mkdirSync(serverSharedDir, { recursive: true });
-const files = ['platforms.ts', 'protocol.ts', 'sanitize.ts'];
+const files = ['platforms.ts', 'protocol.ts', 'sanitize.ts', 'syncSequencer.ts'];
 
 for (const file of files) {
   const srcPath = path.join(sharedDir, file);

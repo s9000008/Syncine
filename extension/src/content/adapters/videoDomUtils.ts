@@ -14,6 +14,65 @@ export function isAdVideoElement(v: HTMLVideoElement): boolean {
 }
 
 /**
+ * 支援穿透開放式 Shadow DOM (Open ShadowRoot) 之單一選擇器查詢 (供 Disney+ / Apple TV+ 選集與按鈕偵測)
+ */
+export function querySelectorDeep(
+  selector: string,
+  root: Document | ShadowRoot | Element = document,
+  depth = 0
+): Element | null {
+  try {
+    const direct = root.querySelector(selector);
+    if (direct) return direct;
+    if (depth >= 6) return null;
+
+    const allEls = root.querySelectorAll('*');
+    for (let i = 0; i < allEls.length; i++) {
+      const sr = (allEls[i] as HTMLElement).shadowRoot;
+      if (sr) {
+        const found = querySelectorDeep(selector, sr, depth + 1);
+        if (found) return found;
+      }
+    }
+  } catch {
+    // 忽略跨來源或已卸載節點異常
+  }
+  return null;
+}
+
+/**
+ * 支援穿透開放式 Shadow DOM (Open ShadowRoot) 之多元素選擇器查詢
+ */
+export function querySelectorAllDeep(
+  selector: string,
+  root: Document | ShadowRoot | Element = document,
+  depth = 0
+): Element[] {
+  const results: Element[] = [];
+  try {
+    const direct = root.querySelectorAll(selector);
+    for (let i = 0; i < direct.length; i++) {
+      results.push(direct[i]);
+    }
+    if (depth >= 6) return results;
+
+    const allEls = root.querySelectorAll('*');
+    for (let i = 0; i < allEls.length; i++) {
+      const sr = (allEls[i] as HTMLElement).shadowRoot;
+      if (sr) {
+        const nested = querySelectorAllDeep(selector, sr, depth + 1);
+        for (let j = 0; j < nested.length; j++) {
+          results.push(nested[j]);
+        }
+      }
+    }
+  } catch {
+    // 忽略跨來源或已卸載節點異常
+  }
+  return results;
+}
+
+/**
  * 支援穿透開放式 Shadow DOM (Open ShadowRoot) 之深度 <video> 搜尋器
  */
 export function queryAllVideosDeep(
@@ -44,31 +103,67 @@ export function queryAllVideosDeep(
   return results;
 }
 
+function isBackgroundPreviewVideo(video: HTMLVideoElement): boolean {
+  try {
+    const root = typeof video.getRootNode === 'function' ? video.getRootNode() : null;
+    const hostTag =
+      root && 'host' in root && (root as ShadowRoot).host?.tagName
+        ? String((root as ShadowRoot).host.tagName).toUpperCase()
+        : '';
+    return hostTag === 'AMP-BACKGROUND-VIDEO';
+  } catch {
+    return false;
+  }
+}
+
+function isVideoMediaLoaded(video: HTMLVideoElement): boolean {
+  return Boolean(
+    video.readyState > 0 ||
+      (Number.isFinite(video.duration) && video.duration > 0) ||
+      video.currentSrc ||
+      video.getAttribute('src')
+  );
+}
+
 export function pickBestNonAdVideo(candidates: HTMLVideoElement[]): HTMLVideoElement | null {
   const clean = candidates.filter((v) => v && !isAdVideoElement(v));
   if (clean.length === 0) return null;
   if (clean.length === 1) return clean[0];
 
-  const playingVisible = clean.find((v) => !v.paused && v.offsetWidth > 0 && v.offsetHeight > 0);
+  // 若同時存在正片與背景預覽片 (如 Apple TV+ AMP-BACKGROUND-VIDEO)，優先從非背景預覽片中挑選
+  const nonBg = clean.filter((v) => !isBackgroundPreviewVideo(v));
+  const pool = nonBg.length > 0 ? nonBg : clean;
+
+  const playingVisible = pool.find((v) => !v.paused && v.offsetWidth > 0 && v.offsetHeight > 0);
   if (playingVisible) return playingVisible;
 
-  let bestVideo: HTMLVideoElement | null = null;
-  let maxArea = 0;
-  for (const v of clean) {
+  let bestLoadedVideo: HTMLVideoElement | null = null;
+  let maxLoadedArea = -1;
+  let bestFallbackVideo: HTMLVideoElement | null = null;
+  let maxFallbackArea = 0;
+
+  for (const v of pool) {
     try {
       const rect = v.getBoundingClientRect();
       const style = window.getComputedStyle(v);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       const area = rect.width * rect.height;
-      if (area > maxArea && (v.duration > 0 || v.src || v.currentSrc || v.readyState > 0 || area > 20000)) {
-        maxArea = area;
-        bestVideo = v;
+      const loaded = isVideoMediaLoaded(v);
+      // 嚴格優先於空殼佔位節點：同面積雙 <video> 暫停平手時，已載入媒體者必勝出
+      if (loaded) {
+        if (area > maxLoadedArea) {
+          maxLoadedArea = area;
+          bestLoadedVideo = v;
+        }
+      } else if (area > maxFallbackArea && area > 20000) {
+        maxFallbackArea = area;
+        bestFallbackVideo = v;
       }
     } catch {
       // 忽略計算樣式異常
     }
   }
-  return bestVideo || clean[0];
+  return bestLoadedVideo || bestFallbackVideo || pool.find(isVideoMediaLoaded) || pool[0];
 }
 
 /**

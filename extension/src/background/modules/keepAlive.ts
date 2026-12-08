@@ -11,16 +11,26 @@ import {
 } from './session';
 import { isPlatformActive, isPlatformDomainActive } from '../../platforms';
 import { disconnectSocket, getSocket, initSocketConnection } from './socketClient';
-import { hasOffscreenDocument } from './offscreenManager';
+import { closeOffscreenDocument, hasOffscreenDocument } from './offscreenManager';
 import { broadcastRoomState } from './redirector';
+import { RoomStateInfo } from '../../types/protocol';
 
 export const KEEP_ALIVE_ALARM_NAME = 'syncine-ping-alarm';
 export const LEGACY_KEEP_ALIVE_ALARM_NAME = 'coview-ping-alarm';
 
 let idleAutoLeaveHandler: ((reason: string) => void) | null = null;
+let transportHealthCheckHandler:
+  | ((room: RoomStateInfo, now: number) => Promise<'HEALTHY' | 'RECONNECTING' | 'TORN_DOWN'>)
+  | null = null;
 
 export function setIdleAutoLeaveHandler(handler: ((reason: string) => void) | null): void {
   idleAutoLeaveHandler = handler;
+}
+
+export function setTransportHealthCheckHandler(
+  handler: ((room: RoomStateInfo, now: number) => Promise<'HEALTHY' | 'RECONNECTING' | 'TORN_DOWN'>) | null
+): void {
+  transportHealthCheckHandler = handler;
 }
 
 /**
@@ -105,12 +115,29 @@ export async function handleKeepAliveAlarmTick(
   const idleTimeoutMs = options?.idleTimeoutMs ?? ROOM_IDLE_TIMEOUT_MS;
   const checkHasVideoTab = options?.checkHasVideoTab ?? hasAnyActiveVideoTab;
 
+  if (transportHealthCheckHandler) {
+    const status = await transportHealthCheckHandler(room, now);
+    if (status !== 'HEALTHY') {
+      return;
+    }
+    const hasVideoTab = await checkHasVideoTab();
+    const idleEval = evaluateRoomIdleState(room, hasVideoTab, now, idleTimeoutMs);
+    if (idleEval.shouldLeave) {
+      triggerIdleAutoLeave(idleEval.reason || 'PLAYBACK_IDLE', options?.onIdleLeave);
+      return;
+    }
+    touchRoomSessionActivity(room);
+    persistRoomSession(room);
+    return;
+  }
+
   if (room.mode === 'P2P') {
     const canCheckOffscreen = typeof chrome !== 'undefined' && Boolean((chrome as any).offscreen?.hasDocument);
     const offscreenAlive = canCheckOffscreen ? await hasOffscreenDocument() : true;
     if (!offscreenAlive || room.p2pStatus === 'DISCONNECTED' || isSessionStale(room, now)) {
       console.log('[Background Keep-Alive] P2P 房間已失效或逾時未活躍，自動靜默清理');
       clearBadgeAndResetSession(true);
+      closeOffscreenDocument().catch(() => {});
       return;
     }
 

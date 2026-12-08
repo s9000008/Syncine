@@ -126,17 +126,18 @@ async function runHeadlessUserPersonaTests() {
     });
     assert(
       supportedPanelInfo.visible &&
-        supportedPanelInfo.verifiedCount === 6 &&
-        supportedPanelInfo.betaCount === 12 &&
+        supportedPanelInfo.verifiedCount === 7 &&
+        supportedPanelInfo.betaCount === 11 &&
         supportedPanelInfo.verifiedText.includes('YouTube') &&
         supportedPanelInfo.verifiedText.includes('Bilibili') &&
+        supportedPanelInfo.verifiedText.includes('Niconico') &&
         supportedPanelInfo.verifiedText.includes('Vimeo') &&
         supportedPanelInfo.verifiedText.includes('Twitch') &&
         supportedPanelInfo.verifiedText.includes('Netflix') &&
         supportedPanelInfo.verifiedText.includes('巴哈姆特動畫瘋') &&
         supportedPanelInfo.betaText.includes('Disney+') &&
         supportedPanelInfo.betaText.includes('CATCHPLAY+'),
-      '[Popup UX E2E] 點擊「支援清單」成功展開分級面板：正式驗證 (6) 與實驗性 Beta (12) 分類完全正確'
+      '[Popup UX E2E] 點擊「支援清單」成功展開分級面板：正式驗證 (7) 與實驗性 Beta (11) 分類完全正確'
     );
 
     // 驗證點擊支援清單底部「回報此網站支援／適配問題」自動開啟分類回報彈窗並預選 PLATFORM_COMPAT
@@ -202,7 +203,7 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 100));
 
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.3'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -307,7 +308,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.12.3'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
       if (verSpan) {
         verSpan.click();
         verSpan.click();
@@ -834,7 +835,7 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 200));
     const initSyncWhileWaiting = await workerB.evaluate(() => self.__capturedInitSyncCount || 0);
 
-    // 接著模擬房主核准通過 (guestAwaitingApproval: false)，此時觀眾必須立即發出 BG_REQUEST_INIT_SYNC
+    // 接著模擬房主核准通過 (guestAwaitingApproval: false)，待播放器 metadata 就緒後觀眾必須立即發出 BG_REQUEST_INIT_SYNC
     await workerB.evaluate((tabId) => {
       chrome.tabs.sendMessage(tabId, {
         type: 'CS_ROOM_STATE_CHANGED',
@@ -847,6 +848,11 @@ async function runHeadlessUserPersonaTests() {
         }
       });
     }, ytTabId);
+    await new Promise((r) => setTimeout(r, 150));
+    await coreTestPage.evaluate(() => {
+      const v = document.querySelector('video');
+      if (v) v.dispatchEvent(new Event('loadedmetadata'));
+    });
     await new Promise((r) => setTimeout(r, 250));
     const initSyncAfterApproved = await workerB.evaluate(() => self.__capturedInitSyncCount || 0);
     assert(

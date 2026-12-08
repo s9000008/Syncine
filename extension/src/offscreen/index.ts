@@ -1,5 +1,13 @@
 import { Peer, DataConnection } from 'peerjs';
-import { P2PStatus, ExtensionMessage, JoinRequest, P2PDiagnosticData, validateSyncData } from '../types/protocol';
+import {
+  P2PStatus,
+  ExtensionMessage,
+  JoinRequest,
+  P2PDiagnosticData,
+  SyncSequenceState,
+  applySyncSequence,
+  validateSyncData
+} from '../types/protocol';
 import { P2PLogger } from '../utils/p2pLogger';
 import { sanitizeLog } from '../utils/sanitize';
 import { APP_VERSION } from '../version';
@@ -56,9 +64,12 @@ export class PeerJSWebRTCManager {
   private activeConnections: Map<string, DataConnection> = new Map();
   private dataListenerBoundIds: Set<string> = new Set();
   private hostCurrentUrl?: string;
-  // 房主專屬：房間權威單調狀態序號與最近觀眾主動操作時間 (防雙向控制乒乓震盪，規格 4.2.3)
+  // 房主專屬：房間權威單調狀態序號與最近主動操作紀錄 (共用 shared/syncSequencer.ts，規格 4.2.3)
   private roomStateSeq: number = 0;
-  private lastGuestActiveActionAt: number = 0;
+  private lastActiveActionAt?: number;
+  private lastActiveActionSenderId?: string;
+  private hostReconnectAttempts: number = 0;
+  private hostReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   // 診斷日誌與重試追蹤
   private logger = P2PLogger.getInstance();
@@ -133,6 +144,68 @@ export class PeerJSWebRTCManager {
     console.log(`[Syncine P2P Host] 更新觀眾控制權限: ${allowGuestControl}`);
   }
 
+  private hasOpenActiveConnections(): boolean {
+    for (const conn of this.activeConnections.values()) {
+      if (conn.open) return true;
+    }
+    return false;
+  }
+
+  private clearHostReconnectTimer(): void {
+    if (this.hostReconnectTimer) {
+      clearTimeout(this.hostReconnectTimer);
+      this.hostReconnectTimer = null;
+    }
+  }
+
+  /**
+   * 房主信令暫態異常退避重連（上限 3 次，退避 1s / 2s / 4s，保留活躍 DataChannel 不誤殺）
+   */
+  private scheduleHostReconnect(peer: Peer, reason: string): boolean {
+    if (this.peer !== peer || this.isLeavingGracefully) return false;
+    if ((peer as any).destroyed || typeof (peer as any).reconnect !== 'function') return false;
+    if (this.hostReconnectTimer) return true;
+    if (this.hostReconnectAttempts >= 3) return false;
+
+    this.hostReconnectAttempts += 1;
+    const attempt = this.hostReconnectAttempts;
+    const delayMs = attempt === 1 ? 1000 : attempt === 2 ? 2000 : 4000;
+    console.warn(`[Syncine P2P Host] P2P 信令異常 (${reason})，排程第 ${attempt}/3 次重連 (${delayMs}ms) 並保留現有 DataChannel`);
+    this.logger.record('RETRY', `房主信令斷開，嘗試 reconnect (${reason})`, 'WARN', {
+      attempt,
+      delayMs,
+      openPeers: this.activeConnections.size
+    });
+    this.hostReconnectTimer = setTimeout(() => {
+      this.hostReconnectTimer = null;
+      if (this.peer !== peer || this.isLeavingGracefully || (peer as any).destroyed) return;
+      if (!(peer as any).disconnected) return;
+      try {
+        (peer as any).reconnect();
+      } catch (e) {
+        console.warn('[Syncine P2P Host] peer.reconnect() 失敗:', e);
+        if (!this.hasOpenActiveConnections() && this.hostReconnectAttempts >= 3) {
+          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '房主 P2P 信令重連失敗，已自動退出房間');
+        }
+      }
+    }, delayMs);
+    return true;
+  }
+
+  private getSequenceState(): SyncSequenceState {
+    return {
+      stateSeq: this.roomStateSeq,
+      lastActiveActionAt: this.lastActiveActionAt,
+      lastActiveActionSenderId: this.lastActiveActionSenderId
+    };
+  }
+
+  private commitSequenceState(nextState: SyncSequenceState): void {
+    this.roomStateSeq = nextState.stateSeq;
+    this.lastActiveActionAt = nextState.lastActiveActionAt;
+    this.lastActiveActionSenderId = nextState.lastActiveActionSenderId;
+  }
+
   // ----------------------------------------------------
   // 30 秒定期心跳與人數動態校準
   // ----------------------------------------------------
@@ -140,9 +213,15 @@ export class PeerJSWebRTCManager {
     if (this.heartbeat30sTimer) clearInterval(this.heartbeat30sTimer);
     this.heartbeat30sTimer = setInterval(() => {
       if (this.role === 'HOST') {
-        if (!this.peer || (this.peer as any).destroyed || (this.peer as any).disconnected) {
-          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '30s 巡檢偵測到房主 P2P 已斷線，自動退出房間');
+        if (!this.peer || (this.peer as any).destroyed) {
+          this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '30s 巡檢偵測到房主 P2P 節點已銷毀，自動退出房間');
           return;
+        }
+        if ((this.peer as any).disconnected) {
+          if (!this.scheduleHostReconnect(this.peer, 'heartbeat-30s') && !this.hasOpenActiveConnections()) {
+            this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '30s 巡檢偵測到房主 P2P 信令已斷線且無活躍通道，自動退出房間');
+            return;
+          }
         }
         // 1. 探測並剔除已關閉的非活躍連線
         this.activeConnections.forEach((conn, peerId) => {
@@ -245,13 +324,21 @@ export class PeerJSWebRTCManager {
   // ----------------------------------------------------
   // 1. 房主建房 (統一 6 碼邀請碼，可邀請多人，無人數上限)
   // ----------------------------------------------------
-  public createRoom(userId: string, idRetryCount: number = 0, allowGuestControl: boolean = false): Promise<{ roomId: string }> {
+  public createRoom(
+    userId: string,
+    idRetryCount: number = 0,
+    allowGuestControl: boolean = false,
+    hostCurrentUrl?: string
+  ): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
       this.close(false);
       this.isLeavingGracefully = false;
       this.allowGuestControl = Boolean(allowGuestControl);
+      this.hostCurrentUrl = hostCurrentUrl;
       this.roomStateSeq = 0;
-      this.lastGuestActiveActionAt = 0;
+      this.lastActiveActionAt = undefined;
+      this.lastActiveActionSenderId = undefined;
+      this.hostReconnectAttempts = 0;
       this.userId = userId;
       this.role = 'HOST';
       this.lastRole = 'HOST';
@@ -269,7 +356,14 @@ export class PeerJSWebRTCManager {
       let isHostRoomOpened = false;
 
       peer.on('open', (id) => {
+        const wasAlreadyOpened = isHostRoomOpened;
         isHostRoomOpened = true;
+        this.clearHostReconnectTimer();
+        this.hostReconnectAttempts = 0;
+        if (wasAlreadyOpened) {
+          this.logger.record('SIGNALING', '房主信令重連成功', 'INFO', { peerId: id });
+          return;
+        }
         console.log(`[Syncine P2P Host] 🎉 房間建立成功！房間代碼: ${roomId} (PeerID: ${id})`);
         this.logger.record('SIGNALING', '信令註冊就緒', 'INFO', { peerId: id });
         this.updateStatus('CONNECTED');
@@ -277,8 +371,16 @@ export class PeerJSWebRTCManager {
       });
 
       peer.on('disconnected', () => {
-        if (isHostRoomOpened && this.peer === peer) {
-          console.warn('[Syncine P2P Host] P2P 信令連線已斷開，自動關閉並退出房間');
+        if (isHostRoomOpened && this.peer === peer && !this.isLeavingGracefully) {
+          if (this.scheduleHostReconnect(peer, 'disconnected')) {
+            return;
+          }
+          if (this.hasOpenActiveConnections()) {
+            console.warn('[Syncine P2P Host] 信令重連未果但仍有活躍 DataChannel，維持現有觀影連線不拆房');
+            this.logger.record('SIGNALING', '信令離線但保留活躍 DataChannel', 'WARN');
+            return;
+          }
+          console.warn('[Syncine P2P Host] P2P 信令連線已斷開且無活躍通道，自動關閉並退出房間');
           this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', '房主 P2P 信令連線中斷，已自動退出房間');
         }
       });
@@ -351,8 +453,22 @@ export class PeerJSWebRTCManager {
         console.error('[Syncine P2P Host] 信令伺服器錯誤:', err);
         this.logger.record('ERROR', `信令錯誤 (${err.type || 'unknown'})`, 'ERROR', { type: err.type, error: err.message });
         if (!isHostRoomOpened && err.type === 'unavailable-id' && idRetryCount < 5) {
-          this.createRoom(userId, idRetryCount + 1, allowGuestControl).then(resolve).catch(reject);
+          this.createRoom(userId, idRetryCount + 1, allowGuestControl, hostCurrentUrl).then(resolve).catch(reject);
         } else if (isHostRoomOpened && this.peer === peer) {
+          const isTransientSignalingError =
+            err.type === 'network' ||
+            err.type === 'server-error' ||
+            err.type === 'socket-error' ||
+            err.type === 'disconnected';
+          if (isTransientSignalingError) {
+            if (this.scheduleHostReconnect(peer, err.type)) {
+              return;
+            }
+            if (this.hasOpenActiveConnections()) {
+              this.logger.record('SIGNALING', `房主信令波動 (${err.type})，保留活躍 DataChannel`, 'WARN');
+              return;
+            }
+          }
           this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', `房主 P2P 連線異常 (${err.type || 'unknown'})`);
         } else {
           reject(new Error(err.message || 'ERR_P2P_SIGNAL_FAILED'));
@@ -407,7 +523,9 @@ export class PeerJSWebRTCManager {
   // 2. 房主審核處理 (批准 / 拒絕)
   // ----------------------------------------------------
   public approveJoinRequest(requestId: string, hostCurrentUrl?: string) {
-    this.hostCurrentUrl = hostCurrentUrl;
+    if (hostCurrentUrl) {
+      this.hostCurrentUrl = hostCurrentUrl;
+    }
     this.approvedRequestIds.add(requestId);
 
     const conn = this.pendingRequests.get(requestId) || this.activeConnections.get(requestId);
@@ -466,10 +584,19 @@ export class PeerJSWebRTCManager {
               console.warn(`[P2P Security Drop] 丟棄來自 ${sanitizeLog(requestId)} 的無效或越權 SYNC_STATE 封包`);
               return;
             }
-            // 規格 4.2.3：房主作為星狀拓撲單一權威定序點，遞增 roomStateSeq 並標記 seq
-            this.roomStateSeq += 1;
-            this.lastGuestActiveActionAt = Date.now();
-            cleanData.seq = this.roomStateSeq;
+            // 規格 4.2.3：透過共用權威定序引擎遞增 roomStateSeq 並標記 seq
+            const seqResult = applySyncSequence({
+              state: this.getSequenceState(),
+              senderId: requestId,
+              action: cleanData.action,
+              incomingSeq: cleanData.seq,
+              isUnicastInit: false
+            });
+            if (!seqResult.forward) {
+              return;
+            }
+            this.commitSequenceState(seqResult.nextState);
+            cleanData.seq = seqResult.seq;
 
             chrome.runtime.sendMessage({
               type: 'OFFSCREEN_DATA_RECEIVED',
@@ -478,11 +605,11 @@ export class PeerJSWebRTCManager {
             this.broadcastExcept(requestId, cleanData);
 
             // 回傳權威序號 ACK 給發起方觀眾，防止觀眾被飛行中的舊心跳拉回或併發衝突未收斂
-            if (conn.open) {
+            if (seqResult.shouldAck && conn.open) {
               try {
                 conn.send({
                   type: 'SYNC_SEQ_ACK',
-                  seq: this.roomStateSeq,
+                  seq: seqResult.seq,
                   action: cleanData.action,
                   currentTime: cleanData.currentTime,
                   paused: cleanData.paused
@@ -547,7 +674,8 @@ export class PeerJSWebRTCManager {
         if (retryCount < MAX_RETRIES) {
           const delayMs = retryCount === 0 ? 1500 : 3000;
           console.warn(`[Syncine P2P Guest] 握手/ICE 未就緒 (${reason})，正在啟動第 ${retryCount + 1}/${MAX_RETRIES} 次自動重試 (退避 ${delayMs}ms)...`);
-          this.close();
+          // 重試期間靜默釋放舊 Peer，嚴禁發出 OFFSCREEN_P2P_STATUS(DISCONNECTED) 以免 Background 誤殺 Offscreen Document 中斷重試
+          this.close(false);
           setTimeout(() => {
             this.joinRoom(roomId, userId, retryCount + 1)
               .then(resolve)
@@ -556,21 +684,22 @@ export class PeerJSWebRTCManager {
         } else {
           console.error(`[Syncine P2P Guest] 重試已達上限 (${MAX_RETRIES} 次)，P2P 穿透失敗，建議改用官方伺服器中繼模式`);
           this.logger.record('ERROR', '重試達上限，穿透失敗', 'ERROR');
-          this.close();
+          this.close(false);
           reject(error);
         }
       };
 
       const peer = new Peer(PEER_CONFIG);
       this.peer = peer;
+      let isSettled = false;
+      let connectTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
       peer.on('open', (id) => {
         const targetHostPeerId = `syncine-${this.roomId}`;
         console.log(`[Syncine P2P Guest] 正在向房主 ${targetHostPeerId} 送出入房申請 (嘗試: ${retryCount + 1})...`);
         this.logger.record('SIGNALING', '信令就緒，發起握手', 'INFO', { peerId: id, roomId: this.roomId });
 
-        let isSettled = false;
-        const connectTimeoutTimer = setTimeout(() => {
+        connectTimeoutTimer = setTimeout(() => {
           if (!isSettled) {
             isSettled = true;
             console.warn('[Syncine P2P Guest] WebRTC DataChannel 握手連線逾時 (10s)');
@@ -594,7 +723,10 @@ export class PeerJSWebRTCManager {
         conn.on('open', () => {
           if (isSettled) return;
           isSettled = true;
-          clearTimeout(connectTimeoutTimer);
+          if (connectTimeoutTimer) {
+            clearTimeout(connectTimeoutTimer);
+            connectTimeoutTimer = null;
+          }
           console.log('[Syncine P2P Guest] 通道已打通，等待房主確認核准中...');
           this.logger.record('DATA_CHANNEL', '通道打通，待審核', 'INFO');
           // 主動告知房主通道已就緒並查詢核准狀態
@@ -737,7 +869,10 @@ export class PeerJSWebRTCManager {
           this.logger.record('ERROR', 'DataChannel 異常', 'ERROR', { error: err.message });
           if (!isSettled) {
             isSettled = true;
-            clearTimeout(connectTimeoutTimer);
+            if (connectTimeoutTimer) {
+              clearTimeout(connectTimeoutTimer);
+              connectTimeoutTimer = null;
+            }
             handleRetry('連線異常', new Error('ERR_P2P_SIGNAL_FAILED'));
           }
         });
@@ -746,8 +881,24 @@ export class PeerJSWebRTCManager {
       peer.on('error', (err) => {
         console.error('[Syncine P2P Guest] 信令連線失敗:', err);
         this.logger.record('ERROR', `信令錯誤 (${err.type || 'unknown'})`, 'ERROR', { type: err.type, error: err.message });
-        this.updateStatus('DISCONNECTED');
+        // 守衛：已建立連線並完成握手 (isSettled) 後，絕不誤殺活躍 DataChannel 或啟動幽靈重試
+        if (isSettled) {
+          if (this.guestConnection && this.guestConnection.open) {
+            console.warn('[Syncine P2P Guest] 已連線狀態下信令伺服器波動，保留活躍 DataChannel');
+            return;
+          }
+          if (this.peer === peer) {
+            this.handleUnexpectedDisconnect('ERR_P2P_CONNECTION_LOST', `觀眾 P2P 連線異常 (${err.type || 'unknown'})`);
+          }
+          return;
+        }
+        isSettled = true;
+        if (connectTimeoutTimer) {
+          clearTimeout(connectTimeoutTimer);
+          connectTimeoutTimer = null;
+        }
         if (err.type === 'peer-unavailable') {
+          this.close(false);
           reject(new Error('ERR_ROOM_NOT_FOUND'));
         } else {
           handleRetry(err.type || '信令錯誤', new Error(err.message || 'ERR_P2P_SIGNAL_FAILED'));
@@ -764,32 +915,36 @@ export class PeerJSWebRTCManager {
       let outbound = data;
       let shouldNotifyHostAck = false;
 
+      // 房主換片廣播時同步更新 hostCurrentUrl，確保後續核准入房之觀眾收到最新影片網址
+      if (data?.type === 'REDIRECT_ROOM' && typeof data.targetUrl === 'string' && data.targetUrl) {
+        this.hostCurrentUrl = data.targetUrl;
+      }
+
       if (data?.action) {
-        if (targetPeerId) {
-          // 單播初始化狀態回覆：附帶現行序號，不遞增 roomStateSeq
-          outbound = { ...data, seq: this.roomStateSeq };
+        const isUnicastInit = Boolean(targetPeerId);
+        const seqResult = applySyncSequence({
+          state: this.getSequenceState(),
+          senderId: 'HOST',
+          action: data.action,
+          incomingSeq: data.seq,
+          isUnicastInit
+        });
+        if (!seqResult.forward) {
+          console.log(
+            `[Syncine Offscreen Host] 丟棄過期心跳 (seq=${data.seq ?? 'legacy'} < roomStateSeq=${this.roomStateSeq})`
+          );
+          return;
+        }
+        this.commitSequenceState(seqResult.nextState);
+        outbound = { ...data, seq: seqResult.seq };
+        shouldNotifyHostAck = seqResult.shouldAck;
+
+        if (isUnicastInit && targetPeerId) {
           const targetConn = this.activeConnections.get(targetPeerId);
           if (targetConn && targetConn.open) {
             targetConn.send(outbound);
           }
           return;
-        }
-
-        if (data.action === 'HEARTBEAT') {
-          if (typeof data.seq === 'number' && data.seq < this.roomStateSeq) {
-            console.log(`[Syncine Offscreen Host] 丟棄過期心跳 (seq=${data.seq} < roomStateSeq=${this.roomStateSeq})`);
-            return;
-          }
-          if (data.seq === undefined && this.lastGuestActiveActionAt > 0 && Date.now() - this.lastGuestActiveActionAt < 2500) {
-            console.log('[Syncine Offscreen Host] 觀眾剛執行主動操作，丟棄未定序舊心跳');
-            return;
-          }
-          outbound = { ...data, seq: this.roomStateSeq };
-        } else {
-          // 房主主動 PLAY / PAUSE / SEEK：遞增權威序號並同步通知房主本機 Content Script
-          this.roomStateSeq += 1;
-          outbound = { ...data, seq: this.roomStateSeq };
-          shouldNotifyHostAck = true;
         }
       }
 
@@ -901,6 +1056,7 @@ export class PeerJSWebRTCManager {
   }
 
   public close(emitStatus: boolean = true) {
+    this.clearHostReconnectTimer();
     if (this.guestPollTimer) {
       clearInterval(this.guestPollTimer);
       this.guestPollTimer = undefined;
@@ -944,9 +1100,12 @@ export class PeerJSWebRTCManager {
 
     this.role = null;
     this.roomId = '';
+    this.hostCurrentUrl = undefined;
     this.allowGuestControl = false;
     this.roomStateSeq = 0;
-    this.lastGuestActiveActionAt = 0;
+    this.lastActiveActionAt = undefined;
+    this.lastActiveActionSenderId = undefined;
+    this.hostReconnectAttempts = 0;
     this.guestKnownMemberCount = 2;
     this.status = 'DISCONNECTED';
     if (emitStatus) {
@@ -967,7 +1126,7 @@ if (isRuntimeContext && manager) {
     switch (type) {
       case 'OFFSCREEN_PEER_CREATE_ROOM':
         manager
-          .createRoom(payload.userId, 0, Boolean(payload?.allowGuestControl))
+          .createRoom(payload.userId, 0, Boolean(payload?.allowGuestControl), payload?.currentUrl)
           .then((res) => sendResponse({ success: true, ...res }))
           .catch((err) => sendResponse({ success: false, error: err.message }));
         return true;

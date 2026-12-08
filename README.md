@@ -13,8 +13,8 @@
 ## 🌟 專案特色
 
 * 🎬 **跨平台支援與分級解耦架構**：透過 `shared/platforms.ts` 單一真理來源管理 18 大合法串流平台之「權限預授權與支援分級」：
-  * **✅ 正式驗證支援 (6 大主力平台)**：免費平台（**YouTube**、**Bilibili**、**Vimeo**、**Twitch**）與付費／訂閱平台（**Netflix**、**巴哈姆特動畫瘋**）。
-  * **🧪 實驗性支援 Beta (12 大平台)**：**Niconico**、**Disney+**、**Prime Video**、**MyVideo**、**LINE TV**、**KKTV**、**Crunchyroll**、**遠傳 friDay 影音**、**Max (HBO)**、**愛奇藝 (iQIYI)**、**Apple TV+**、**CATCHPLAY+**（已開放連線並於 UI 標註 `Beta`，歡迎回報相容性回饋）。
+  * **✅ 正式驗證支援 (7 大主力平台)**：免費平台（**YouTube**、**Bilibili**、**Niconico**、**Vimeo**、**Twitch**）與付費／訂閱平台（**Netflix**、**巴哈姆特動畫瘋**）。
+  * **🧪 實驗性支援 Beta (11 大平台)**：**Disney+**、**Prime Video**、**MyVideo**、**LINE TV**、**KKTV**、**Crunchyroll**、**遠傳 friDay 影音**、**Max (HBO)**、**愛奇藝 (iQIYI)**、**Apple TV+**、**CATCHPLAY+**（已開放連線並於 UI 標註 `Beta`，歡迎回報相容性回饋）。
   * 非官方或高風險站台（如 Anime1.me）已移出正式授權，僅置於進階測試彩蛋通用清單。
 * ⚡ **5 秒時間容差與單程延遲補償**：被動心跳控制在 5 秒差值內不強制跳轉進度（避免抖動卡頓），大於 5 秒強制定位；主動操作 (`PLAY` / `PAUSE` / `SEEK`) 無視容差強制秒級同步。
 * 🌐 **三大彈性連線架構**：
@@ -43,7 +43,7 @@ Syncine/
 ├── AGENTS.md                       # 專案頂層 Multi-Agent 協作指引
 ├── GEMINI.md                       # 專案核心規範與開發守則
 ├── PRIVACY_POLICY.md               # Chrome Web Store 雙語隱私權政策
-├── Syncine_System_Specification.md # 系統完整開發規格書 (v2.12.3)
+├── Syncine_System_Specification.md # 系統完整開發規格書 (v2.13.0)
 ├── .env.example                    # 專案環境變數範例檔
 ├── README.md                       # 專案完整說明文件
 │
@@ -152,6 +152,19 @@ npm run dev
 
 # 執行多語系與前端規格自動化測試
 npm test
+
+# 執行無頭瀏覽器多角色模擬端到端測試 (Mock E2E)
+npm run test:e2e
+
+# 執行 5 大免費網站真實瀏覽器同步自動化測試 (YouTube / Bilibili / Vimeo / Twitch / Niconico)
+# 測試報表與失敗截圖將自動輸出至 extension/e2e-reports/latest-report.md
+npm run test:e2e:live
+
+# 執行 YouTube / Bilibili 真實瀏覽器 WebRTC P2P 直連測試 (含房主審核佇列)
+npm run test:e2e:live:p2p
+
+# 單測特定平台並開啟可視化視窗除錯
+node e2e/run_live_platform_e2e.mjs --platforms=bilibili --headed
 
 # 執行擴充套件資安防洩檢測
 npm run security:check

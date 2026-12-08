@@ -5,7 +5,13 @@ import express from 'express';
 import { Server, Socket } from 'socket.io';
 import { RoomManager } from './src/roomManager';
 import { RateLimiter } from './src/rateLimiter';
-import { validateSyncData } from './src/types';
+import {
+  applySyncSequence,
+  getCanonicalVideoUrl,
+  getVideoIdentifier,
+  isNonVideoBrowsePage,
+  validateSyncData
+} from './src/types';
 import { getActivePlatforms, getBetaPlatforms, getVerifiedPlatforms, isServerUrlAllowed } from './src/platforms';
 import { sanitizeLog } from './src/utils';
 import {
@@ -447,14 +453,14 @@ async function runAllTests() {
 
     const activePlatforms = getActivePlatforms();
     const verifiedIds = getVerifiedPlatforms().map((p) => p.id).sort();
-    const expectedVerifiedIds = ['bilibili', 'gamer', 'netflix', 'twitch', 'vimeo', 'youtube'];
+    const expectedVerifiedIds = ['bilibili', 'gamer', 'netflix', 'niconico', 'twitch', 'vimeo', 'youtube'];
     const betaPlatforms = getBetaPlatforms();
     assert(
       activePlatforms.length === 18 &&
-        verifiedIds.length === 6 &&
+        verifiedIds.length === 7 &&
         JSON.stringify(verifiedIds) === JSON.stringify(expectedVerifiedIds) &&
-        betaPlatforms.length === 12,
-      'PLATFORM_REGISTRY 支援分級正確區分 6 個正式驗證 (VERIFIED) 與 12 個實驗性 (BETA) 平台'
+        betaPlatforms.length === 11,
+      'PLATFORM_REGISTRY 支援分級正確區分 7 個正式驗證 (VERIFIED) 與 11 個實驗性 (BETA) 平台'
     );
 
     // 規格 4.2.3：中繼伺服器防乒乓震盪權威單調定序 (applySyncSequence & validateSyncData.seq)
@@ -541,11 +547,102 @@ async function runAllTests() {
     const sharedDir = path.resolve(__dirname, '../shared');
     const localSharedDir = path.resolve(__dirname, './src/shared');
     if (fs.existsSync(sharedDir)) {
-      for (const file of ['platforms.ts', 'protocol.ts', 'sanitize.ts']) {
+      for (const file of ['platforms.ts', 'protocol.ts', 'sanitize.ts', 'syncSequencer.ts']) {
         const srcA = fs.readFileSync(path.join(sharedDir, file), 'utf8').replace(/\r\n/g, '\n');
         const srcB = fs.readFileSync(path.join(localSharedDir, file), 'utf8').replace(/\r\n/g, '\n');
         assert(srcA === srcB, `shared/${file} 與 server/src/shared/${file} 內容 100% 同步一致`);
       }
+    }
+
+    // 4.2 共用權威定序純函式 (shared/syncSequencer.ts) 與 allowUniversal 回寫驗證
+    {
+      const base = { stateSeq: 0 };
+      const r1 = applySyncSequence({ state: base, senderId: 'guest-1', action: 'SEEK', incomingSeq: 0, now: 10_000 });
+      assert(
+        r1.forward === true && r1.seq === 1 && r1.shouldAck === true && r1.nextState.lastActiveActionSenderId === 'guest-1',
+        'shared/syncSequencer: 主動操作遞增 stateSeq 並要求 ACK'
+      );
+      const rStale = applySyncSequence({ state: r1.nextState, senderId: 'host', action: 'HEARTBEAT', incomingSeq: 0, now: 10_100 });
+      assert(rStale.forward === false && rStale.seq === 1, 'shared/syncSequencer: 過期序號心跳直接丟棄');
+      const rLegacyDrop = applySyncSequence({ state: r1.nextState, senderId: 'host', action: 'HEARTBEAT', now: 11_000 });
+      assert(rLegacyDrop.forward === false, 'shared/syncSequencer: 非同來源舊版無序號心跳 2.5s 內丟棄');
+      const rUnicast = applySyncSequence({ state: r1.nextState, senderId: 'host', action: 'PLAY', isUnicastInit: true, now: 11_500 });
+      assert(rUnicast.forward === true && rUnicast.seq === 1 && rUnicast.shouldAck === false, 'shared/syncSequencer: 單播初始化不遞增序號');
+
+      const uniMgr = new RoomManager();
+      const uniRoom = uniMgr.createRoom('s_uni', 'u_uni', '', false, 'DEFAULT', 'zh-TW', false, true);
+      const stdRoom = uniMgr.createRoom('s_std', 'u_std', '', false, 'DEFAULT', 'zh-TW', false, false);
+      assert(
+        uniRoom.allowUniversal === true && stdRoom.allowUniversal === false,
+        'RoomManager.createRoom 正確保存 allowUniversal 旗標供 SYNC_STATE 回寫網址使用'
+      );
+      uniMgr.handleDisconnect('s_uni', undefined, true);
+      uniMgr.handleDisconnect('s_std', undefined, true);
+    }
+
+    // 4.3 第一批網址解析／白名單修復與 BETA 平台伺服器端對齊驗證
+    {
+      assert(
+        getCanonicalVideoUrl('https://video.friday.tw/detail/12345') === 'https://video.friday.tw/detail/12345',
+        'friDay 影音 /detail/12345 不再誤改為 /detail/detail/12345'
+      );
+      assert(
+        getCanonicalVideoUrl('https://play.max.com/video/watch/uuid-1111/uuid-2222?trackId=1') ===
+          'https://play.max.com/video/watch/uuid-1111/uuid-2222' &&
+          getCanonicalVideoUrl('https://play.hbomax.com/video/watch/uuid-1111/uuid-2222') ===
+            'https://play.hbomax.com/video/watch/uuid-1111/uuid-2222' &&
+          getVideoIdentifier('https://play.hbomax.com/video/watch/uuid-1111/uuid-2222') === 'max:uuid-1111/uuid-2222',
+        'Max (HBO) 保留雙段 UUID 與原始 hbomax.com 網域'
+      );
+      assert(
+        getCanonicalVideoUrl('https://www.iqiyi.com/a_19rrk3abc.html?src=1') === 'https://www.iqiyi.com/a_19rrk3abc.html' &&
+          getVideoIdentifier('https://www.iqiyi.com/a_19rrk3abc.html') === 'iqiyi:a_19rrk3abc',
+        'iQIYI 保留專輯頁 a_ 前綴，絕不誤改為 v_'
+      );
+      assert(
+        getCanonicalVideoUrl('https://www.catchplay.com/tw/watch/ed8c3d70-1234?utm_source=line') ===
+          'https://www.catchplay.com/tw/watch/ed8c3d70-1234',
+        'CATCHPLAY+ 完整保留 /tw/ 區域路徑前綴'
+      );
+      assert(
+        getVideoIdentifier('https://www.kktv.me/play/01000-123_ep1') === 'kktv:01000-123_ep1' &&
+          getCanonicalVideoUrl('https://www.kktv.me/play/01000-123_ep1?from=web') === 'https://www.kktv.me/play/01000-123_ep1' &&
+          isServerUrlAllowed('https://www.kktv.me/play/01000-123_ep1') === true,
+        'KKTV 完整支援含 - / _ 之劇集 ID 不靜默截斷'
+      );
+      for (const sysPath of ['downloads', 'wallet', 'subscriptions', 'inventory', 'drops', 'moderator']) {
+        const twitchSysUrl = `https://www.twitch.tv/${sysPath}`;
+        assert(
+          isServerUrlAllowed(twitchSysUrl) === false && isNonVideoBrowsePage(twitchSysUrl) === true,
+          `Twitch 系統路徑 /${sysPath} 嚴格排除，不誤判為直播頻道`
+        );
+      }
+      assert(
+        isServerUrlAllowed('https://music.youtube.com/watch?v=dQw4w9WgXcQ') === false &&
+          isServerUrlAllowed('https://m.bilibili.com/video/BV1xx411c7mD') === false,
+        '伺服器白名單嚴格封鎖未授權子網域 (music.youtube.com / m.bilibili.com)'
+      );
+      assert(
+        isServerUrlAllowed('https://www.disneyplus.com/series/shogun/12345abc') === false &&
+          isNonVideoBrowsePage('https://www.disneyplus.com/series/shogun/12345abc') === true &&
+          isServerUrlAllowed('https://www.disneyplus.com/play/4b045e77-5060') === true,
+        'Disney+ 嚴格區分 /series/ 介紹頁與 /play/ 播放頁'
+      );
+      assert(
+        isServerUrlAllowed('https://www.twitch.tv/shroud?referrer=raid') === true &&
+          isServerUrlAllowed('https://www.twitch.tv/shroud/clip/FunClip123?filter=clips') === true &&
+          isServerUrlAllowed('https://www.twitch.tv/shroud#chat') === true &&
+          isServerUrlAllowed('https://www.twitch.tv/downloads?foo=1') === false &&
+          isServerUrlAllowed('https://www.twitch.tv/shroud/about') === false,
+        'Twitch 頻道與 Clip 支援 query/hash 參數，並嚴格封鎖帶參數之系統頁與非播放子頁'
+      );
+      assert(
+        getCanonicalVideoUrl('https://www.primevideo.com/watch?gti=amzn1.dv.gti.12345678-abcd&ref=x') ===
+          'https://www.primevideo.com/watch?gti=amzn1.dv.gti.12345678-abcd' &&
+          isServerUrlAllowed('https://www.primevideo.com/region/fe/watch?gti=amzn1.dv.gti.12345678-abcd') === true &&
+          isServerUrlAllowed('https://amazon.com/gp/video/watch?gti=amzn1.dv.gti.12345678-abcd') === true,
+        'Prime Video 保留 /watch?gti= 網址並放行區域路徑 /region/fe/watch?gti= 與 amazon.com/gp/video/watch'
+      );
     }
   }
 
@@ -656,8 +753,51 @@ async function runAllTests() {
         serverIndexSrc.includes('ROOM_URL_SYNC') &&
         serverIndexSrc.includes('SYNC_PULL_BURST') &&
         serverIndexSrc.includes('INIT_SYNC_THROTTLE_MS') &&
-        serverIndexSrc.includes('isReconnecting'),
-      'BS-10 ~ BS-12: server/src/index.ts 完整實裝孤兒連線踢除、去重斷開、60m 閒置保底、currentUrl 自動回寫、INIT_SYNC 節流與回魂標記'
+        serverIndexSrc.includes('isReconnecting') &&
+        serverIndexSrc.includes('Boolean(actualRoom.allowUniversal)'),
+      'BS-10 ~ BS-13: server/src/index.ts 完整實裝孤兒連線踢除、去重斷開、60m 閒置保底、allowUniversal URL 回寫、INIT_SYNC 節流與回魂標記'
+    );
+
+    // 5.5 Bilibili 多分 P (?p=) 與語系前綴 (/zh-Hant/, /zh-Hans/) 伺服器端白名單與標準化驗證
+    const biliP2 = 'https://www.bilibili.com/video/BV1zDWKeiETo/?spm_id_from=333.788.player.switch&vd_source=bf1f23f418a769d74090b4f3a8cb96f7&p=2';
+    const biliZhHant = 'https://www.bilibili.com/zh-Hant/video/BV1zDWKeiETo/?p=02';
+    const biliZhHansList = 'https://www.bilibili.com/zh-Hans/list/500001653?bvid=BV1zDWKeiETo&P=3';
+    const biliZhHantEp = 'https://www.bilibili.com/zh-Hant/bangumi/play/ep12345';
+    const biliInvalidList = 'https://www.bilibili.com/zh-Hant/list/500001653?bvid=bad_id';
+    assert(
+      isServerUrlAllowed(biliP2) &&
+        isServerUrlAllowed(biliZhHant) &&
+        isServerUrlAllowed(biliZhHansList) &&
+        isServerUrlAllowed(biliZhHantEp) &&
+        !isServerUrlAllowed(biliInvalidList),
+      'Bilibili 伺服器白名單: 放行標準分 P 與 /zh-Hant/、/zh-Hans/ 語系前綴網址，攔截非法 bvid 清單網址'
+    );
+    assert(
+      getVideoIdentifier(biliP2) === 'bili:BV1zDWKeiETo?p=2' &&
+        getVideoIdentifier(biliZhHant) === 'bili:BV1zDWKeiETo?p=2' &&
+        getVideoIdentifier(biliZhHansList) === 'bili:BV1zDWKeiETo?p=3' &&
+        getVideoIdentifier(biliZhHantEp) === 'bili:ep12345' &&
+        getCanonicalVideoUrl(biliZhHant) === 'https://www.bilibili.com/video/BV1zDWKeiETo?p=2' &&
+        getCanonicalVideoUrl(biliZhHansList) === 'https://www.bilibili.com/video/BV1zDWKeiETo?p=3' &&
+        getCanonicalVideoUrl(biliZhHantEp) === 'https://www.bilibili.com/bangumi/play/ep12345',
+      'Bilibili 伺服器識別碼與標準網址: 正確正規化分 P (?p=2 / ?p=02 / ?P=3) 並剝離語系前綴'
+    );
+
+    // 5.6 跨平台確定性 URL 白名單與標準化回歸測試 (iQIYI 中文/%XX/點號、friDay /sn/ & /player/、Netflix 區域前綴、es-419、Twitch Clip 尾斜線、大寫 HTTPS)
+    assert(
+      isServerUrlAllowed('https://www.iq.com/play/%E5%A2%A8%E9%9B%A8-19rr1234ab') &&
+        isServerUrlAllowed('https://www.iq.com/play/mr.-queen-ep1-19rr1234ab') &&
+        isServerUrlAllowed('https://www.netflix.com/tw/watch/81759292') &&
+        isServerUrlAllowed('https://www.disneyplus.com/es-419/play/abc-123') &&
+        isServerUrlAllowed('https://www.crunchyroll.com/es-419/watch/G14U41234/ep1') &&
+        isServerUrlAllowed('https://www.twitch.tv/shroud/clip/CoolClip-123/') &&
+        isServerUrlAllowed('HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ') &&
+        getCanonicalVideoUrl('https://www.iq.com/play/2026-%E5%A2%A8%E9%9B%A8-19rr1234ab') ===
+          'https://www.iq.com/play/2026-%E5%A2%A8%E9%9B%A8-19rr1234ab' &&
+        getCanonicalVideoUrl('https://video.friday.tw/sn/12345?episode=2&ref=x') ===
+          'https://video.friday.tw/sn/12345?episode=2' &&
+        getVideoIdentifier('https://video.friday.tw/player/98765') === 'friday:player:98765',
+      '伺服器端跨平台 URL 回歸: iQIYI 中文與點號 slug 不截斷、friDay /sn/ 保留集數與 /player/ 識別、Netflix/es-419/Twitch/大寫 HTTPS 全數通過'
     );
   }
 

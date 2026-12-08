@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { RoomState, RoomMember, ConnectionMode, SyncData } from './types';
+import { RoomState, RoomMember, ConnectionMode, SyncData, applySyncSequence as runApplySyncSequence } from './types';
 import { formatVideoLogSummary, logEvent } from './logger';
 
 export const MAX_ROOM_MEMBERS = 100;
@@ -125,7 +125,8 @@ export class RoomManager {
     isSelfHosted: boolean,
     mode: ConnectionMode = 'DEFAULT',
     hostLanguage?: string,
-    allowGuestControl: boolean = false
+    allowGuestControl: boolean = false,
+    allowUniversal: boolean = false
   ): RoomState {
     // 若此 Socket 已在舊房間中，先自動退出舊房間以防止跨房廣播與記憶體洩漏
     this.leavePreviousRoomIfNeeded(socketId);
@@ -153,6 +154,7 @@ export class RoomManager {
       hostLanguage,
       currentUrl,
       allowGuestControl: Boolean(allowGuestControl),
+      allowUniversal: Boolean(allowUniversal),
       isSelfHosted,
       mode,
       stateSeq: 0,
@@ -327,7 +329,7 @@ export class RoomManager {
   }
 
   /**
-   * 權威單調定序與過期心跳攔截 (防雙向控制乒乓震盪，規格 4.2.3)
+   * 權威單調定序與過期心跳攔截 (委派至 shared/syncSequencer.ts 單一真理來源，規格 4.2.3)
    */
   public applySyncSequence(
     room: RoomState,
@@ -336,30 +338,26 @@ export class RoomManager {
     isUnicastInit: boolean = false,
     now: number = Date.now()
   ): { forward: boolean; seq: number; shouldAck: boolean } {
-    if (isUnicastInit) {
-      return { forward: true, seq: room.stateSeq, shouldAck: false };
-    }
-
-    if (data.action === 'HEARTBEAT') {
-      if (typeof data.seq === 'number' && data.seq < room.stateSeq) {
-        return { forward: false, seq: room.stateSeq, shouldAck: false };
-      }
-      if (
-        data.seq === undefined &&
-        room.lastActiveActionSocketId &&
-        room.lastActiveActionSocketId !== senderSocketId &&
-        room.lastActiveActionAt &&
-        now - room.lastActiveActionAt < 2500
-      ) {
-        return { forward: false, seq: room.stateSeq, shouldAck: false };
-      }
-      return { forward: true, seq: room.stateSeq, shouldAck: false };
-    }
-
-    room.stateSeq += 1;
-    room.lastActiveActionAt = now;
-    room.lastActiveActionSocketId = senderSocketId;
-    return { forward: true, seq: room.stateSeq, shouldAck: true };
+    const result = runApplySyncSequence({
+      state: {
+        stateSeq: room.stateSeq,
+        lastActiveActionAt: room.lastActiveActionAt,
+        lastActiveActionSenderId: room.lastActiveActionSocketId
+      },
+      senderId: senderSocketId,
+      action: data.action,
+      incomingSeq: data.seq,
+      isUnicastInit,
+      now
+    });
+    room.stateSeq = result.nextState.stateSeq;
+    room.lastActiveActionAt = result.nextState.lastActiveActionAt;
+    room.lastActiveActionSocketId = result.nextState.lastActiveActionSenderId;
+    return {
+      forward: result.forward,
+      seq: result.seq,
+      shouldAck: result.shouldAck
+    };
   }
 
   /**

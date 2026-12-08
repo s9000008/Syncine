@@ -349,8 +349,8 @@ assert(
 const bgSource = readModuleTree('src/background');
 assert(
   bgSource.includes("const errCode = res?.error || 'ERR_P2P_SIGNAL_FAILED'") &&
-    bgSource.includes('sendResponse({ success: false, error: errCode, code: errCode })'),
-  'background/index.ts 完整保留 Offscreen 回傳之具體錯誤碼 (如 ERR_ROOM_NOT_FOUND)'
+    bgSource.includes('{ success: false, error: errCode, code: errCode }'),
+  'background 傳輸層完整保留 Offscreen 回傳之具體錯誤碼 (如 ERR_ROOM_NOT_FOUND)'
 );
 
 // ----------------------------------------------------

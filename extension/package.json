@@ -1,6 +1,6 @@
 {
   "name": "syncine-extension",
-  "version": "2.12.3",
+  "version": "2.13.0",
   "description": "Syncine - Video sync watch party Chrome Extension",
   "type": "module",
   "scripts": {
@@ -8,6 +8,8 @@
     "build": "tsc && vite build && node build_content.mjs",
     "test": "node test_i18n_suite.mjs && node test_error_reporting.mjs && node test_frontend_automation.mjs && node test_contention_and_privacy.mjs",
     "test:e2e": "node test_headless_user_personas.mjs",
+    "test:e2e:live": "node e2e/run_live_platform_e2e.mjs --mode=relay",
+    "test:e2e:live:p2p": "node e2e/run_live_platform_e2e.mjs --platforms=youtube,bilibili --mode=p2p",
     "test:all": "npm test && npm run test:e2e",
     "zip": "tsc && vite build && node build_content.mjs && node ../scripts/zip-extension.mjs",
     "security:check": "node ../.agents/skills/security-agent/scripts/scan_secrets.js"
