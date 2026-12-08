@@ -1147,14 +1147,18 @@ async function runHeadlessUserPersonaTests() {
       theme: document.documentElement.dataset.theme,
       accent: document.documentElement.dataset.accent,
       hasOpenTheaterBtn: Boolean(document.querySelector('[data-testid="sidepanel-open-theater-btn"]')),
-      hasJoinInput: Boolean(document.querySelector('[data-testid="sidepanel-local-join-input"]'))
+      hasJoinInput: Boolean(document.querySelector('[data-testid="sidepanel-local-join-input"]')),
+      hasBufferedStrategy: Boolean(document.querySelector('[data-testid="sidepanel-strategy-buffered"]')),
+      hasFullStrategy: Boolean(document.querySelector('[data-testid="sidepanel-strategy-full"]'))
     }));
     assert(
       sidePanelRes.theme === 'light' &&
         sidePanelRes.accent === 'ocean' &&
         sidePanelRes.hasOpenTheaterBtn &&
-        sidePanelRes.hasJoinInput,
-      '[v3.0.0 SidePanel E2E] 右側面板自動同步淺色+海洋藍主題，並完整渲染雙模式 P2P 本地串流控制區'
+        sidePanelRes.hasJoinInput &&
+        sidePanelRes.hasBufferedStrategy &&
+        sidePanelRes.hasFullStrategy,
+      '[v3.0.0 SidePanel E2E] 右側面板自動同步淺色+海洋藍主題，並完整渲染雙模式及邊緩衝／全量傳檔子選項'
     );
 
     const theaterPage = await browserA.newPage();
@@ -1171,15 +1175,19 @@ async function runHeadlessUserPersonaTests() {
       accent: document.documentElement.dataset.accent,
       hasPickVideo: Boolean(document.querySelector('[data-testid="theater-pick-video-btn"]')),
       hasPickSub: Boolean(document.querySelector('[data-testid="theater-pick-subtitle-btn"]')),
-      hasCreateBtn: Boolean(document.querySelector('[data-testid="theater-create-room-btn"]'))
+      hasCreateBtn: Boolean(document.querySelector('[data-testid="theater-create-room-btn"]')),
+      hasBufferedBtn: Boolean(document.querySelector('[data-testid="strategy-buffered-btn"]')),
+      hasFullBtn: Boolean(document.querySelector('[data-testid="strategy-full-btn"]'))
     }));
     assert(
       theaterRes.theme === 'light' &&
         theaterRes.accent === 'ocean' &&
         theaterRes.hasPickVideo &&
         theaterRes.hasPickSub &&
-        theaterRes.hasCreateBtn,
-      '[v3.0.0 Theater E2E] 獨立本地放映室自動同步主題並完整渲染影片/字幕選取、雙模式切換與 P2P 建房控制'
+        theaterRes.hasCreateBtn &&
+        theaterRes.hasBufferedBtn &&
+        theaterRes.hasFullBtn,
+      '[v3.0.0 Theater E2E] 獨立本地放映室自動同步主題並完整渲染影片/字幕選取、雙模式及邊緩衝（預設）／全量傳檔切換'
     );
 
     assert(

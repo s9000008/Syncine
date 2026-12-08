@@ -1,5 +1,6 @@
 import {
   CustomIceServerConfig,
+  FileTransferStrategy,
   JoinRequest,
   LocalStreamMode,
   MediaCaptureSource,
@@ -19,7 +20,8 @@ export interface PeerTransferSnapshot {
   shortId: string;
   percent: number;
   bytesPerSecond: number;
-  status: 'IDLE' | 'TRANSFERRING' | 'READY' | 'ERROR';
+  bufferAheadSec?: number;
+  status: 'IDLE' | 'BUFFERING' | 'TRANSFERRING' | 'READY' | 'ERROR';
 }
 
 export interface LocalStreamSnapshot {
@@ -29,6 +31,7 @@ export interface LocalStreamSnapshot {
   shareCode: string;
   status: P2PStatus;
   streamMode: LocalStreamMode;
+  fileTransferStrategy: FileTransferStrategy;
   captureSource: MediaCaptureSource;
   allowGuestControl: boolean;
   connectedPeerCount: number;
@@ -46,6 +49,8 @@ export interface LocalStreamSnapshot {
   audioWarning: boolean;
   guestTransferPercent: number;
   guestTransferBps: number;
+  guestBufferAheadSec: number;
+  guestTargetBufferSec: number;
   guestStorageBackend: string;
   peerTransfers: PeerTransferSnapshot[];
   errorCode: string | null;
@@ -58,13 +63,14 @@ export type LocalStreamBridgeMessage =
   | { type: 'LS_BRIDGE_COMMAND'; command: LocalStreamBridgeCommand };
 
 export type LocalStreamBridgeCommand =
-  | { action: 'CREATE_ROOM'; streamMode: LocalStreamMode; allowGuestControl?: boolean }
+  | { action: 'CREATE_ROOM'; streamMode: LocalStreamMode; fileTransferStrategy?: FileTransferStrategy; allowGuestControl?: boolean }
   | { action: 'JOIN_ROOM'; roomId: string }
   | { action: 'LEAVE_ROOM' }
   | { action: 'APPROVE_JOIN'; requestId: string }
   | { action: 'REJECT_JOIN'; requestId: string }
   | { action: 'APPROVE_ALL' }
   | { action: 'SWITCH_MODE'; streamMode: LocalStreamMode }
+  | { action: 'SET_FILE_STRATEGY'; strategy: FileTransferStrategy }
   | { action: 'SET_CAPTURE_SOURCE'; captureSource: MediaCaptureSource }
   | { action: 'SET_BITRATE'; maxBitrateMbps: 2.5 | 5 | 8 }
   | { action: 'SET_RESOLUTION'; maxResolution: '720p' | '1080p' }
@@ -81,6 +87,7 @@ export const INITIAL_LOCAL_STREAM_SNAPSHOT: LocalStreamSnapshot = {
   shareCode: '',
   status: 'DISCONNECTED',
   streamMode: 'MEDIA_STREAM',
+  fileTransferStrategy: 'BUFFERED_STREAM',
   captureSource: 'VIDEO_ELEMENT',
   allowGuestControl: false,
   connectedPeerCount: 1,
@@ -98,6 +105,8 @@ export const INITIAL_LOCAL_STREAM_SNAPSHOT: LocalStreamSnapshot = {
   audioWarning: false,
   guestTransferPercent: 0,
   guestTransferBps: 0,
+  guestBufferAheadSec: 0,
+  guestTargetBufferSec: 25,
   guestStorageBackend: '',
   peerTransfers: [],
   errorCode: null,

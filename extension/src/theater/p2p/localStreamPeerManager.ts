@@ -1,6 +1,7 @@
 import { Peer, DataConnection, MediaConnection } from 'peerjs';
 import {
   CustomIceServerConfig,
+  FileTransferStrategy,
   JoinRequest,
   LocalStreamDataMessage,
   LocalStreamFileMeta,
@@ -25,6 +26,16 @@ import {
   shouldPauseForBackpressure,
   shouldResumeFromBackpressure
 } from './chunkProtocol';
+import {
+  DEFAULT_BUFFER_AHEAD_SEC,
+  MseSegmentReassembler,
+  decodeMseSegmentPacket,
+  evaluateBufferWindow,
+  isMseSegmentPacket,
+  splitMseSegmentIntoPackets
+} from './bufferController';
+import { HostBufferedStreamSession, createHostBufferedStreamSession } from './mp4Segmenter';
+import { MseBufferReceiver } from './mseBufferReceiver';
 import { MediaQualityOptions, applyQualityToPeerConnection, replaceTracksOnPeerConnection } from './mediaStreamEngine';
 import { LocalFileStorageReceiver, ReceiverStorageBackend } from './storageReceiver';
 import { PeerTransferSnapshot } from '../localStreamBridge';
@@ -65,6 +76,19 @@ function buildIceServers(customTurn?: CustomIceServerConfig | null): RTCIceServe
   return servers;
 }
 
+interface HostPeerBufferedState {
+  session: HostBufferedStreamSession;
+  token: number;
+  pausedByWindow: boolean;
+  pumping: boolean;
+  eof: boolean;
+  currentTime: number;
+  bufferedEnd: number;
+  targetAheadSec: number;
+  bytesSent: number;
+  startedAt: number;
+}
+
 export interface LocalStreamManagerCallbacks {
   onStatusChange?: (status: P2PStatus, errorCode?: string | null) => void;
   onPendingRequestsChange?: (requests: JoinRequest[]) => void;
@@ -72,10 +96,12 @@ export interface LocalStreamManagerCallbacks {
   onGuestApproved?: (info: {
     roomId: string;
     streamMode: LocalStreamMode;
+    fileTransferStrategy: FileTransferStrategy;
     allowGuestControl: boolean;
     memberCount: number;
   }) => void;
   onModeChanged?: (streamMode: LocalStreamMode) => void;
+  onStrategyChanged?: (strategy: FileTransferStrategy) => void;
   onPermissionUpdated?: (allowGuestControl: boolean) => void;
   onRemoteStreamReceived?: (stream: MediaStream) => void;
   onSubtitleReceived?: (payload: { title: string; cues: SubtitleCue[]; offsetSec: number } | null) => void;
@@ -89,6 +115,7 @@ export interface LocalStreamManagerCallbacks {
   onSyncSeqAckReceived?: (ack: SyncSeqAckMsg) => void;
   onHostTransfersUpdated?: (transfers: PeerTransferSnapshot[]) => void;
   onGuestTransferProgress?: (percent: number, bytesPerSecond: number, backend: ReceiverStorageBackend) => void;
+  onGuestBufferStatus?: (bufferAheadSec: number, targetAheadSec: number) => void;
   onGuestFileReady?: (objectUrl: string, backend: ReceiverStorageBackend, isComplete: boolean) => void;
   onRoomClosed?: (reason: string) => void;
 }
@@ -96,10 +123,10 @@ export interface LocalStreamManagerCallbacks {
 /**
  * Syncine 3.0.0 獨立放映室專用雙模式 WebRTC P2P 引擎
  *
- * 職責：
- * - 完全獨立於既有 2.x Offscreen Document（零耦合、零跨進程序列化損耗）
- * - 模式 1 (MEDIA_STREAM)：PeerJS MediaConnection 星狀推流 + 動態碼率 + DataChannel 字幕/時間軸同步
- * - 模式 2 (FILE_TRANSFER)：DataChannel 二進位 64KB 分塊直傳（背壓流控 + OPFS/MSE）+ 權威定序同步
+ * - 模式 1 (MEDIA_STREAM)：PeerJS MediaConnection 星狀推流 + 動態碼率 + DataChannel 字幕同步
+ * - 模式 2 (FILE_TRANSFER)：
+ *   - 預設策略 BUFFERED_STREAM：mp4box 零重編碼按需分段 / WebM 滑動切片 + 25s 信用視窗流控 + 30s 舊緩衝回收 + 關鍵幀隨機 Seek
+ *   - 保留策略 FULL_DOWNLOAD：64KB 分塊背壓完整預載至 OPFS/Blob 後原畫質同步播放
  */
 export class LocalStreamPeerManager {
   private readonly callbacks: LocalStreamManagerCallbacks;
@@ -107,6 +134,7 @@ export class LocalStreamPeerManager {
   private role: 'HOST' | 'GUEST' | null = null;
   private roomId: string = '';
   private streamMode: LocalStreamMode = 'MEDIA_STREAM';
+  private fileTransferStrategy: FileTransferStrategy = 'BUFFERED_STREAM';
   private allowGuestControl: boolean = false;
   private status: P2PStatus = 'DISCONNECTED';
   private isClosing: boolean = false;
@@ -122,13 +150,17 @@ export class LocalStreamPeerManager {
   private qualityOptions: MediaQualityOptions = { maxBitrateMbps: 5, maxResolution: '1080p' };
   private activeTransferTokens: Map<string, number> = new Map();
   private hostTransferStats: Map<string, PeerTransferSnapshot> = new Map();
+  private hostBufferedPeers: Map<string, HostPeerBufferedState> = new Map();
   private roomSeqState: SyncSequenceState = { stateSeq: 0 };
 
   // Guest 專屬狀態
   private guestDataConn: DataConnection | null = null;
   private guestMediaCall: MediaConnection | null = null;
   private guestReceiver: LocalFileStorageReceiver | null = null;
+  private guestMseReceiver: MseBufferReceiver | null = null;
+  private guestMseReassembler: MseSegmentReassembler = new MseSegmentReassembler();
   private guestActiveTransferId: number = 0;
+  private guestTargetBufferAheadSec: number = DEFAULT_BUFFER_AHEAD_SEC;
 
   // 定期清理與校準
   private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
@@ -147,6 +179,10 @@ export class LocalStreamPeerManager {
 
   public getStreamMode(): LocalStreamMode {
     return this.streamMode;
+  }
+
+  public getFileTransferStrategy(): FileTransferStrategy {
+    return this.fileTransferStrategy;
   }
 
   public getConnectedMemberCount(): number {
@@ -213,6 +249,7 @@ export class LocalStreamPeerManager {
   // ======================================================
   public async createRoom(options: {
     streamMode: LocalStreamMode;
+    fileTransferStrategy?: FileTransferStrategy;
     allowGuestControl?: boolean;
     customTurn?: CustomIceServerConfig | null;
   }): Promise<string> {
@@ -220,6 +257,7 @@ export class LocalStreamPeerManager {
     this.isClosing = false;
     this.role = 'HOST';
     this.streamMode = options.streamMode;
+    this.fileTransferStrategy = options.fileTransferStrategy || 'BUFFERED_STREAM';
     this.allowGuestControl = Boolean(options.allowGuestControl);
     this.roomSeqState = { stateSeq: 0 };
     this.roomId = generateSecureRoomCode(6);
@@ -255,13 +293,11 @@ export class LocalStreamPeerManager {
         this.handleHostIncomingConnection(conn);
       });
 
-      peer.on('error', (err: any) => {
+      peer.on('error', () => {
         clearTimeout(openTimeout);
-        const type = String(err?.type || '');
         if (this.status === 'CONNECTING') {
-          const code = type === 'unavailable-id' ? 'ERR_P2P_SIGNAL_FAILED' : 'ERR_P2P_SIGNAL_FAILED';
-          this.setStatus('DISCONNECTED', code);
-          reject(new Error(code));
+          this.setStatus('DISCONNECTED', 'ERR_P2P_SIGNAL_FAILED');
+          reject(new Error('ERR_P2P_SIGNAL_FAILED'));
         } else if (!this.isClosing && this.activeDataConns.size === 0) {
           this.setStatus('DISCONNECTED', 'ERR_P2P_CONNECTION_LOST');
         }
@@ -273,8 +309,7 @@ export class LocalStreamPeerManager {
     const peerId = conn.peer;
 
     conn.on('data', (raw: unknown) => {
-      if (raw instanceof ArrayBuffer || raw instanceof Uint8Array) {
-        // 房主端不接收來自觀眾的檔案分塊
+      if (raw instanceof ArrayBuffer || raw instanceof Uint8Array || ArrayBuffer.isView(raw)) {
         return;
       }
       if (!raw || typeof raw !== 'object' || !('type' in raw)) return;
@@ -305,13 +340,23 @@ export class LocalStreamPeerManager {
       this.handleHostApprovedGuestMessage(peerId, msg);
     });
 
-    conn.on('close', () => {
-      this.cleanupHostPeer(peerId);
-    });
+    conn.on('close', () => this.cleanupHostPeer(peerId));
+    conn.on('error', () => this.cleanupHostPeer(peerId));
+  }
 
-    conn.on('error', () => {
-      this.cleanupHostPeer(peerId);
-    });
+  private disposeHostBufferedPeer(peerId: string): void {
+    const st = this.hostBufferedPeers.get(peerId);
+    if (st) {
+      st.token += 1;
+      st.session.dispose();
+      this.hostBufferedPeers.delete(peerId);
+    }
+  }
+
+  private disposeAllHostBufferedPeers(): void {
+    for (const peerId of Array.from(this.hostBufferedPeers.keys())) {
+      this.disposeHostBufferedPeer(peerId);
+    }
   }
 
   private cleanupHostPeer(peerId: string): void {
@@ -322,6 +367,7 @@ export class LocalStreamPeerManager {
     const wasActive = this.activeDataConns.delete(peerId);
     this.activeTransferTokens.delete(peerId);
     this.hostTransferStats.delete(peerId);
+    this.disposeHostBufferedPeer(peerId);
 
     const mediaCall = this.activeMediaCalls.get(peerId);
     if (mediaCall) {
@@ -357,6 +403,7 @@ export class LocalStreamPeerManager {
       shortId: requestId.slice(-4).toUpperCase(),
       percent: 0,
       bytesPerSecond: 0,
+      bufferAheadSec: 0,
       status: 'IDLE'
     });
     this.emitHostTransfers();
@@ -365,10 +412,14 @@ export class LocalStreamPeerManager {
       type: 'LS_JOIN_APPROVED',
       roomId: this.roomId,
       streamMode: this.streamMode,
+      fileTransferStrategy: this.fileTransferStrategy,
       allowGuestControl: this.allowGuestControl,
       memberCount: 1 + this.activeDataConns.size,
       hasSubtitle: Boolean(this.hostSubtitle),
-      fileMeta: this.streamMode === 'FILE_TRANSFER' && this.hostFileMeta ? this.hostFileMeta : undefined
+      fileMeta:
+        this.streamMode === 'FILE_TRANSFER' && this.fileTransferStrategy === 'FULL_DOWNLOAD' && this.hostFileMeta
+          ? this.hostFileMeta
+          : undefined
     };
     try {
       conn.send(approvalMsg);
@@ -392,11 +443,15 @@ export class LocalStreamPeerManager {
 
     if (this.streamMode === 'MEDIA_STREAM' && this.hostMediaStream) {
       this.callGuestWithMediaStream(requestId, this.hostMediaStream);
-    } else if (this.streamMode === 'FILE_TRANSFER' && this.hostFileMeta) {
-      try {
-        conn.send({ type: 'LS_FILE_OFFER', meta: this.hostFileMeta } satisfies LocalStreamDataMessage);
-      } catch {
-        // ignore
+    } else if (this.streamMode === 'FILE_TRANSFER' && this.hostFile) {
+      if (this.fileTransferStrategy === 'BUFFERED_STREAM') {
+        void this.startBufferedStreamForPeer(requestId, this.hostFile);
+      } else if (this.hostFileMeta) {
+        try {
+          conn.send({ type: 'LS_FILE_OFFER', meta: this.hostFileMeta } satisfies LocalStreamDataMessage);
+        } catch {
+          // ignore
+        }
       }
     }
 
@@ -429,11 +484,23 @@ export class LocalStreamPeerManager {
         break;
       }
       case 'LS_FILE_ACCEPT': {
-        if (this.streamMode === 'FILE_TRANSFER' && this.hostFile && this.hostFileMeta) {
-          if (msg.transferId === this.hostFileMeta.transferId) {
-            void this.streamFileToGuest(peerId, this.hostFile, this.hostFileMeta, msg.resumeFromChunk || 0);
-          }
+        if (
+          this.streamMode === 'FILE_TRANSFER' &&
+          this.fileTransferStrategy === 'FULL_DOWNLOAD' &&
+          this.hostFile &&
+          this.hostFileMeta &&
+          msg.transferId === this.hostFileMeta.transferId
+        ) {
+          void this.streamFileToGuest(peerId, this.hostFile, this.hostFileMeta, msg.resumeFromChunk || 0);
         }
+        break;
+      }
+      case 'LS_BUFFER_CREDIT': {
+        this.handleHostBufferCredit(peerId, msg);
+        break;
+      }
+      case 'LS_BUFFER_SEEK': {
+        void this.handleHostBufferSeek(peerId, msg.transferId, msg.targetTimeSec);
         break;
       }
       case 'LS_SYNC_STATE': {
@@ -451,7 +518,6 @@ export class LocalStreamPeerManager {
         if (!seqRes.forward) return;
         this.roomSeqState = seqRes.nextState;
         const stamped: SyncData = { ...validated, seq: seqRes.seq };
-        // 回傳權威序號給發起方
         const senderConn = this.activeDataConns.get(peerId);
         if (senderConn?.open && seqRes.shouldAck && validated.action !== 'HEARTBEAT') {
           senderConn.send({
@@ -462,11 +528,204 @@ export class LocalStreamPeerManager {
             paused: validated.paused
           } satisfies LocalStreamDataMessage);
         }
-        // 轉發給其他觀眾並通知房主播放器
         this.broadcastControlToAll({ type: 'LS_SYNC_STATE', data: stamped }, peerId);
         this.callbacks.onSyncStateReceived?.(stamped);
         break;
       }
+    }
+  }
+
+  // ======================================================
+  // 模式 2A：房主滑動緩衝視窗串流引擎 (BUFFERED_STREAM - 預設)
+  // ======================================================
+
+  private async startBufferedStreamForPeer(peerId: string, file: File): Promise<void> {
+    const conn = this.activeDataConns.get(peerId);
+    if (!conn || !conn.open) return;
+
+    this.disposeHostBufferedPeer(peerId);
+
+    this.hostTransferStats.set(peerId, {
+      peerId,
+      shortId: peerId.slice(-4).toUpperCase(),
+      percent: 0,
+      bytesPerSecond: 0,
+      bufferAheadSec: 0,
+      status: 'BUFFERING'
+    });
+    this.emitHostTransfers();
+
+    let session: HostBufferedStreamSession;
+    try {
+      session = await createHostBufferedStreamSession(file);
+    } catch (err: any) {
+      const code = err?.message || 'ERR_MSE_CONTAINER_UNSUPPORTED';
+      this.setStatus(this.status, code);
+      this.hostTransferStats.set(peerId, {
+        peerId,
+        shortId: peerId.slice(-4).toUpperCase(),
+        percent: 0,
+        bytesPerSecond: 0,
+        bufferAheadSec: 0,
+        status: 'ERROR'
+      });
+      this.emitHostTransfers();
+      return;
+    }
+
+    if (this.isClosing || !conn.open || this.fileTransferStrategy !== 'BUFFERED_STREAM' || this.streamMode !== 'FILE_TRANSFER') {
+      session.dispose();
+      return;
+    }
+
+    const token = Date.now();
+    const peerState: HostPeerBufferedState = {
+      session,
+      token,
+      pausedByWindow: false,
+      pumping: false,
+      eof: false,
+      currentTime: 0,
+      bufferedEnd: 0,
+      targetAheadSec: session.meta.targetBufferAheadSec || DEFAULT_BUFFER_AHEAD_SEC,
+      bytesSent: 0,
+      startedAt: Date.now()
+    };
+    this.hostBufferedPeers.set(peerId, peerState);
+
+    // 1. 傳送 MSE 軌資訊
+    try {
+      conn.send({ type: 'LS_MSE_INIT', meta: session.meta } satisfies LocalStreamDataMessage);
+    } catch {
+      this.disposeHostBufferedPeer(peerId);
+      return;
+    }
+
+    // 2. 立即推送所有軌的 Initialization Segments
+    const dc = (conn as any).dataChannel as RTCDataChannel | undefined;
+    const isAborted = () => this.isClosing || this.hostBufferedPeers.get(peerId)?.token !== token || !conn.open;
+    for (const [trackId, initBytes] of session.initSegments.entries()) {
+      if (isAborted()) return;
+      const packets = splitMseSegmentIntoPackets({
+        transferId: session.transferId,
+        trackId,
+        segmentIndex: 0,
+        isInit: true,
+        data: initBytes
+      });
+      for (const pkt of packets) {
+        if (isAborted()) return;
+        await this.waitForDataChannelDrain(dc, isAborted);
+        if (isAborted()) return;
+        conn.send(pkt);
+        peerState.bytesSent += pkt.byteLength;
+      }
+    }
+
+    // 3. 推送初期起播緩衝（約 4–6 段後即依觀眾 LS_BUFFER_CREDIT 視窗動態流控）
+    void this.pumpBufferedPeer(peerId, 4);
+  }
+
+  private handleHostBufferCredit(
+    peerId: string,
+    msg: Extract<LocalStreamDataMessage, { type: 'LS_BUFFER_CREDIT' }>
+  ): void {
+    const st = this.hostBufferedPeers.get(peerId);
+    if (!st || st.session.transferId !== msg.transferId) return;
+
+    st.currentTime = msg.currentTime;
+    st.bufferedEnd = msg.bufferedEnd;
+    st.targetAheadSec = msg.targetAheadSec || DEFAULT_BUFFER_AHEAD_SEC;
+
+    const evalRes = evaluateBufferWindow({
+      currentTime: msg.currentTime,
+      bufferedEnd: msg.bufferedEnd,
+      currentlyPaused: st.pausedByWindow,
+      targetAheadSec: st.targetAheadSec
+    });
+    st.pausedByWindow = evalRes.isPausedByWindow;
+
+    const elapsedMs = Math.max(1, Date.now() - st.startedAt);
+    const bps = Math.round((st.bytesSent / elapsedMs) * 1000);
+    const pct =
+      st.session.meta.durationSec > 0
+        ? Math.min(100, Math.round((st.bufferedEnd / st.session.meta.durationSec) * 100))
+        : Math.min(100, Math.round((evalRes.bufferAheadSec / st.targetAheadSec) * 100));
+
+    this.hostTransferStats.set(peerId, {
+      peerId,
+      shortId: peerId.slice(-4).toUpperCase(),
+      percent: pct,
+      bytesPerSecond: bps,
+      bufferAheadSec: evalRes.bufferAheadSec,
+      status: st.eof || evalRes.isPausedByWindow ? 'READY' : 'BUFFERING'
+    });
+    this.emitHostTransfers();
+
+    if (evalRes.shouldSend && !st.eof && !st.pumping) {
+      void this.pumpBufferedPeer(peerId, 3);
+    }
+  }
+
+  private async handleHostBufferSeek(peerId: string, transferId: number, targetTimeSec: number): Promise<void> {
+    const st = this.hostBufferedPeers.get(peerId);
+    if (!st || st.session.transferId !== transferId) return;
+
+    st.eof = false;
+    st.pausedByWindow = false;
+    st.currentTime = targetTimeSec;
+    st.bufferedEnd = targetTimeSec;
+    await st.session.seekTo(targetTimeSec);
+    void this.pumpBufferedPeer(peerId, 4);
+  }
+
+  private async pumpBufferedPeer(peerId: string, batchSegments: number = 3): Promise<void> {
+    const st = this.hostBufferedPeers.get(peerId);
+    const conn = this.activeDataConns.get(peerId);
+    if (!st || !conn || !conn.open || st.pumping || st.eof || st.pausedByWindow) return;
+
+    st.pumping = true;
+    const token = st.token;
+    const dc = (conn as any).dataChannel as RTCDataChannel | undefined;
+    const isAborted = () => this.isClosing || this.hostBufferedPeers.get(peerId)?.token !== token || !conn.open;
+
+    try {
+      const { segments, eof } = await st.session.pullNextSegments(batchSegments);
+      if (isAborted()) return;
+
+      for (const seg of segments) {
+        if (isAborted() || st.pausedByWindow) break;
+        const packets = splitMseSegmentIntoPackets({
+          transferId: st.session.transferId,
+          trackId: seg.trackId,
+          segmentIndex: seg.segmentIndex,
+          isInit: seg.isInit,
+          data: seg.data
+        });
+        for (const pkt of packets) {
+          if (isAborted()) return;
+          await this.waitForDataChannelDrain(dc, isAborted);
+          if (isAborted()) return;
+          conn.send(pkt);
+          st.bytesSent += pkt.byteLength;
+        }
+      }
+
+      if (eof && !isAborted()) {
+        st.eof = true;
+        conn.send({ type: 'LS_MSE_EOS', transferId: st.session.transferId } satisfies LocalStreamDataMessage);
+        const existing = this.hostTransferStats.get(peerId);
+        if (existing) {
+          this.hostTransferStats.set(peerId, { ...existing, percent: 100, status: 'READY' });
+          this.emitHostTransfers();
+        }
+      }
+    } catch {
+      if (!isAborted()) {
+        this.setStatus(this.status, 'ERR_FILE_TRANSFER_FAILED');
+      }
+    } finally {
+      st.pumping = false;
     }
   }
 
@@ -545,6 +804,7 @@ export class LocalStreamPeerManager {
   public setHostFile(file: File | null): LocalStreamFileMeta | null {
     this.hostFile = file;
     this.cancelAllFileTransfers();
+    this.disposeAllHostBufferedPeers();
 
     if (!file) {
       this.hostFileMeta = null;
@@ -557,14 +817,26 @@ export class LocalStreamPeerManager {
       fileSize: file.size,
       mimeType: file.type || 'video/mp4',
       chunkSize: DEFAULT_CHUNK_SIZE,
-      totalChunks: calculateTotalChunks(file.size, DEFAULT_CHUNK_SIZE)
+      totalChunks: calculateTotalChunks(file.size, DEFAULT_CHUNK_SIZE),
+      strategy: this.fileTransferStrategy
     };
     this.hostFileMeta = meta;
 
     if (this.role === 'HOST' && this.streamMode === 'FILE_TRANSFER') {
-      this.offerFileToAllGuests();
+      this.dispatchCurrentFileToAllGuests();
     }
     return meta;
+  }
+
+  public dispatchCurrentFileToAllGuests(): void {
+    if (this.role !== 'HOST' || !this.hostFile) return;
+    if (this.fileTransferStrategy === 'BUFFERED_STREAM') {
+      for (const peerId of this.activeDataConns.keys()) {
+        void this.startBufferedStreamForPeer(peerId, this.hostFile);
+      }
+    } else {
+      this.offerFileToAllGuests();
+    }
   }
 
   public offerFileToAllGuests(): void {
@@ -579,12 +851,30 @@ export class LocalStreamPeerManager {
         status: 'IDLE'
       });
       try {
-        conn.send({ type: 'LS_FILE_OFFER', meta: this.hostFileMeta } satisfies LocalStreamDataMessage);
+        conn.send({
+          type: 'LS_FILE_OFFER',
+          meta: { ...this.hostFileMeta, strategy: 'FULL_DOWNLOAD' }
+        } satisfies LocalStreamDataMessage);
       } catch {
         // ignore
       }
     }
     this.emitHostTransfers();
+  }
+
+  public async switchFileTransferStrategy(nextStrategy: FileTransferStrategy): Promise<void> {
+    if (this.fileTransferStrategy === nextStrategy) return;
+    this.fileTransferStrategy = nextStrategy;
+    this.cancelAllFileTransfers();
+    this.disposeAllHostBufferedPeers();
+    this.callbacks.onStrategyChanged?.(nextStrategy);
+
+    if (this.role === 'HOST') {
+      this.broadcastControlToAll({ type: 'LS_STRATEGY_CHANGED', strategy: nextStrategy });
+      if (this.streamMode === 'FILE_TRANSFER' && this.hostFile) {
+        this.dispatchCurrentFileToAllGuests();
+      }
+    }
   }
 
   private cancelAllFileTransfers(): void {
@@ -723,6 +1013,7 @@ export class LocalStreamPeerManager {
 
     if (nextMode === 'MEDIA_STREAM') {
       this.cancelAllFileTransfers();
+      this.disposeAllHostBufferedPeers();
       if (this.hostMediaStream) {
         for (const peerId of this.activeDataConns.keys()) {
           this.callGuestWithMediaStream(peerId, this.hostMediaStream);
@@ -730,8 +1021,8 @@ export class LocalStreamPeerManager {
       }
     } else {
       this.closeAllMediaCalls();
-      if (this.hostFileMeta) {
-        this.offerFileToAllGuests();
+      if (this.hostFile) {
+        this.dispatchCurrentFileToAllGuests();
       }
     }
   }
@@ -816,7 +1107,7 @@ export class LocalStreamPeerManager {
   }
 
   // ======================================================
-  // 觀眾加入房間 (Guest Join Room)
+  // 觀眾加入房間與滑動緩衝回報 (Guest Join & Buffer Credit)
   // ======================================================
 
   public async joinRoom(options: {
@@ -886,7 +1177,6 @@ export class LocalStreamPeerManager {
         });
       });
 
-      // 模式 1：接聽房主推播的 MediaConnection
       peer.on('call', (call) => {
         if (this.guestMediaCall && this.guestMediaCall !== call) {
           try {
@@ -911,13 +1201,90 @@ export class LocalStreamPeerManager {
     });
   }
 
+  /**
+   * 觀眾端每 500ms 調用：回收 30s 前舊緩衝、計算目前前置緩衝秒數並回報房主 LS_BUFFER_CREDIT
+   */
+  public reportGuestBufferStatus(currentTime: number, paused: boolean): void {
+    if (
+      this.role !== 'GUEST' ||
+      this.streamMode !== 'FILE_TRANSFER' ||
+      this.fileTransferStrategy !== 'BUFFERED_STREAM' ||
+      !this.guestMseReceiver ||
+      !this.guestDataConn?.open ||
+      !this.guestActiveTransferId
+    ) {
+      return;
+    }
+
+    this.guestMseReceiver.evictOldBuffer(currentTime);
+    const win = this.guestMseReceiver.getBufferWindow(currentTime);
+    this.callbacks.onGuestBufferStatus?.(win.bufferAheadSec, this.guestTargetBufferAheadSec);
+
+    try {
+      this.guestDataConn.send({
+        type: 'LS_BUFFER_CREDIT',
+        transferId: this.guestActiveTransferId,
+        currentTime,
+        bufferedEnd: win.bufferedEnd,
+        targetAheadSec: this.guestTargetBufferAheadSec,
+        paused
+      } satisfies LocalStreamDataMessage);
+    } catch {
+      // ignore send failure
+    }
+  }
+
+  /**
+   * 當跳轉目標超出觀眾目前已緩衝範圍時，通知房主從該時間點關鍵幀重新分段推送
+   */
+  public requestGuestBufferedSeekIfNeeded(targetTimeSec: number): void {
+    if (
+      this.role !== 'GUEST' ||
+      this.streamMode !== 'FILE_TRANSFER' ||
+      this.fileTransferStrategy !== 'BUFFERED_STREAM' ||
+      !this.guestMseReceiver ||
+      !this.guestDataConn?.open ||
+      !this.guestActiveTransferId
+    ) {
+      return;
+    }
+
+    const win = this.guestMseReceiver.getBufferWindow(targetTimeSec);
+    const isAlreadyBuffered = targetTimeSec >= win.bufferedStart - 0.5 && targetTimeSec <= win.bufferedEnd - 1;
+    if (isAlreadyBuffered) return;
+
+    this.guestMseReassembler.clear();
+    this.guestMseReceiver.prepareForSeek();
+    try {
+      this.guestDataConn.send({
+        type: 'LS_BUFFER_SEEK',
+        transferId: this.guestActiveTransferId,
+        targetTimeSec
+      } satisfies LocalStreamDataMessage);
+    } catch {
+      // ignore
+    }
+  }
+
   private async handleGuestIncomingData(raw: unknown): Promise<void> {
-    // 二進位分塊（模式 2 檔案傳輸）
     if (raw instanceof ArrayBuffer || raw instanceof Uint8Array || ArrayBuffer.isView(raw)) {
       const buffer =
         raw instanceof ArrayBuffer
-          ? raw
+          ? new Uint8Array(raw)
           : new Uint8Array((raw as ArrayBufferView).buffer, (raw as ArrayBufferView).byteOffset, (raw as ArrayBufferView).byteLength);
+
+      // 模式 2A：16-byte MSE 滑動緩衝分段封包
+      if (isMseSegmentPacket(buffer)) {
+        const pkt = decodeMseSegmentPacket(buffer);
+        if (!pkt || pkt.transferId !== this.guestActiveTransferId || !this.guestMseReceiver) return;
+        const assembled = this.guestMseReassembler.push(pkt);
+        if (assembled) {
+          this.guestMseReceiver.appendSegment(assembled.trackId, assembled.data, assembled.isInit);
+        }
+        return;
+      }
+
+      // 模式 2B：8-byte 全量傳檔分塊封包
       const decoded = decodeFileChunk(buffer);
       if (!decoded || decoded.transferId !== this.guestActiveTransferId || !this.guestReceiver) {
         return;
@@ -932,12 +1299,14 @@ export class LocalStreamPeerManager {
     switch (msg.type) {
       case 'LS_JOIN_APPROVED': {
         this.streamMode = msg.streamMode;
+        this.fileTransferStrategy = msg.fileTransferStrategy || 'BUFFERED_STREAM';
         this.allowGuestControl = msg.allowGuestControl;
         this.setStatus('CONNECTED', null);
         this.callbacks.onMemberCountChange?.(msg.memberCount);
         this.callbacks.onGuestApproved?.({
           roomId: msg.roomId,
           streamMode: msg.streamMode,
+          fileTransferStrategy: this.fileTransferStrategy,
           allowGuestControl: msg.allowGuestControl,
           memberCount: msg.memberCount
         });
@@ -951,9 +1320,15 @@ export class LocalStreamPeerManager {
       case 'LS_MODE_CHANGED': {
         this.streamMode = msg.streamMode;
         if (msg.streamMode === 'MEDIA_STREAM') {
-          await this.disposeGuestReceiver();
+          await this.disposeGuestReceivers();
         }
         this.callbacks.onModeChanged?.(msg.streamMode);
+        break;
+      }
+      case 'LS_STRATEGY_CHANGED': {
+        this.fileTransferStrategy = msg.strategy;
+        await this.disposeGuestReceivers();
+        this.callbacks.onStrategyChanged?.(msg.strategy);
         break;
       }
       case 'LS_SUBTITLE_SYNC': {
@@ -977,8 +1352,18 @@ export class LocalStreamPeerManager {
         });
         break;
       }
+      case 'LS_MSE_INIT': {
+        await this.startGuestMseReceive(msg.meta);
+        break;
+      }
+      case 'LS_MSE_EOS': {
+        if (this.guestMseReceiver && msg.transferId === this.guestActiveTransferId) {
+          this.guestMseReceiver.markEndOfStream();
+        }
+        break;
+      }
       case 'LS_FILE_OFFER': {
-        await this.startGuestFileReceive(msg.meta);
+        await this.startGuestFullFileReceive(msg.meta);
         break;
       }
       case 'LS_FILE_COMPLETE': {
@@ -989,7 +1374,7 @@ export class LocalStreamPeerManager {
       }
       case 'LS_FILE_ABORT': {
         if (msg.transferId === this.guestActiveTransferId) {
-          await this.disposeGuestReceiver();
+          await this.disposeGuestReceivers();
           this.setStatus(this.status, msg.reason || 'ERR_FILE_TRANSFER_FAILED');
         }
         break;
@@ -997,6 +1382,9 @@ export class LocalStreamPeerManager {
       case 'LS_SYNC_STATE': {
         const validated = validateSyncData(msg.data, true);
         if (validated) {
+          if (validated.action === 'SEEK') {
+            this.requestGuestBufferedSeekIfNeeded(validated.currentTime);
+          }
           this.callbacks.onSyncStateReceived?.(validated);
         }
         break;
@@ -1028,8 +1416,33 @@ export class LocalStreamPeerManager {
     }
   }
 
-  private async startGuestFileReceive(meta: LocalStreamFileMeta): Promise<void> {
-    await this.disposeGuestReceiver();
+  private async startGuestMseReceive(meta: Extract<LocalStreamDataMessage, { type: 'LS_MSE_INIT' }>['meta']): Promise<void> {
+    await this.disposeGuestReceivers();
+    this.fileTransferStrategy = 'BUFFERED_STREAM';
+    this.guestActiveTransferId = meta.transferId;
+    this.guestTargetBufferAheadSec = meta.targetBufferAheadSec || DEFAULT_BUFFER_AHEAD_SEC;
+
+    const mse = new MseBufferReceiver(meta, {
+      onMediaSourceUrlReady: (url) => {
+        this.callbacks.onGuestFileReady?.(url, 'MSE_PROGRESSIVE', false);
+      },
+      onError: (code) => {
+        this.setStatus(this.status, code);
+      }
+    });
+    this.guestMseReceiver = mse;
+
+    try {
+      await mse.init();
+      this.reportGuestBufferStatus(0, true);
+    } catch (err: any) {
+      this.setStatus(this.status, err?.message || 'ERR_MSE_CONTAINER_UNSUPPORTED');
+    }
+  }
+
+  private async startGuestFullFileReceive(meta: LocalStreamFileMeta): Promise<void> {
+    await this.disposeGuestReceivers();
+    this.fileTransferStrategy = 'FULL_DOWNLOAD';
     this.guestActiveTransferId = meta.transferId;
 
     const receiver = new LocalFileStorageReceiver(meta, {
@@ -1055,8 +1468,14 @@ export class LocalStreamPeerManager {
     }
   }
 
-  private async disposeGuestReceiver(): Promise<void> {
+  private async disposeGuestReceivers(): Promise<void> {
     this.guestActiveTransferId = 0;
+    this.guestMseReassembler.clear();
+    if (this.guestMseReceiver) {
+      const oldMse = this.guestMseReceiver;
+      this.guestMseReceiver = null;
+      oldMse.dispose();
+    }
     if (this.guestReceiver) {
       const old = this.guestReceiver;
       this.guestReceiver = null;
@@ -1077,6 +1496,7 @@ export class LocalStreamPeerManager {
     }
 
     this.cancelAllFileTransfers();
+    this.disposeAllHostBufferedPeers();
 
     if (notifyPeers) {
       if (this.role === 'HOST') {
@@ -1136,7 +1556,7 @@ export class LocalStreamPeerManager {
       this.guestDataConn = null;
     }
 
-    await this.disposeGuestReceiver();
+    await this.disposeGuestReceivers();
 
     const oldPeer = this.peer;
     this.peer = null;

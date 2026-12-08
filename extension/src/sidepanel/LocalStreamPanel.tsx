@@ -20,7 +20,7 @@ import {
   Users,
   UserX
 } from 'lucide-react';
-import { LocalStreamMode, MediaCaptureSource } from '../types/protocol';
+import { FileTransferStrategy, LocalStreamMode, MediaCaptureSource } from '../types/protocol';
 import { useTranslation } from '../locales';
 import { parseConnectionCode } from '../utils/connectionParser';
 import { formatBytes } from '../theater/p2p/chunkProtocol';
@@ -45,6 +45,7 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
   const { t, translateReturnCode } = useTranslation();
   const [snapshot, setSnapshot] = useState<LocalStreamSnapshot>(INITIAL_LOCAL_STREAM_SNAPSHOT);
   const [selectedMode, setSelectedMode] = useState<LocalStreamMode>('MEDIA_STREAM');
+  const [selectedStrategy, setSelectedStrategy] = useState<FileTransferStrategy>('BUFFERED_STREAM');
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
   const [showAdvancedTurn, setShowAdvancedTurn] = useState<boolean>(false);
@@ -65,7 +66,10 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
     modeMediaStream: '模式 1：視窗畫面串流',
     modeMediaStreamDesc: '分享放映室播放器或視窗畫面，即點即看免等整檔傳輸',
     modeFileTransfer: '模式 2：P2P 資源直傳',
-    modeFileTransferDesc: '透過 P2P DataChannel 直傳原始檔案，原畫質無損同步',
+    modeFileTransferDesc: '透過 P2P DataChannel 直傳原始資源（預設邊緩衝邊播，保留全量傳檔）',
+    strategyBufferedLabel: '邊緩衝邊播（預設）',
+    strategyFullLabel: '完整預載傳檔',
+    bufferAheadLabel: '前置緩衝',
     theaterOnline: '放映室連線中',
     theaterOffline: '尚未開啟放映室分頁',
     createRoomBtn: '建立 P2P 放映室',
@@ -93,6 +97,7 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
         setSnapshot(msg.snapshot);
         if (msg.snapshot.theaterOpen) {
           setSelectedMode(msg.snapshot.streamMode);
+          setSelectedStrategy(msg.snapshot.fileTransferStrategy || 'BUFFERED_STREAM');
         }
       }
     });
@@ -245,6 +250,45 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
           </div>
           <p className="text-[10px] text-sc-text-subtle mt-0.5 leading-relaxed">{lsLabels.modeFileTransferDesc}</p>
         </button>
+
+        {selectedMode === 'FILE_TRANSFER' && (
+          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-xl bg-sc-surface-deep border border-sc-border">
+            <button
+              type="button"
+              data-testid="sidepanel-strategy-buffered"
+              onClick={() => {
+                setSelectedStrategy('BUFFERED_STREAM');
+                if (snapshot.theaterOpen && snapshot.role === 'HOST') {
+                  sendCommand({ action: 'SET_FILE_STRATEGY', strategy: 'BUFFERED_STREAM' });
+                }
+              }}
+              className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                selectedStrategy === 'BUFFERED_STREAM'
+                  ? 'bg-sc-accent text-white border-sc-accent'
+                  : 'bg-sc-surface text-sc-text-muted border-sc-border'
+              }`}
+            >
+              {lsLabels.strategyBufferedLabel}
+            </button>
+            <button
+              type="button"
+              data-testid="sidepanel-strategy-full"
+              onClick={() => {
+                setSelectedStrategy('FULL_DOWNLOAD');
+                if (snapshot.theaterOpen && snapshot.role === 'HOST') {
+                  sendCommand({ action: 'SET_FILE_STRATEGY', strategy: 'FULL_DOWNLOAD' });
+                }
+              }}
+              className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                selectedStrategy === 'FULL_DOWNLOAD'
+                  ? 'bg-sc-accent text-white border-sc-accent'
+                  : 'bg-sc-surface text-sc-text-muted border-sc-border'
+              }`}
+            >
+              {lsLabels.strategyFullLabel}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 房間連線控制 */}
@@ -420,11 +464,22 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
                       <div className="flex justify-between font-mono text-sc-text-muted">
                         <span>#{pt.shortId}</span>
                         <span>
-                          {pt.percent.toFixed(0)}% • {formatBytes(pt.bytesPerSecond)}/s
+                          {snapshot.fileTransferStrategy === 'BUFFERED_STREAM'
+                            ? `${lsLabels.bufferAheadLabel} +${(pt.bufferAheadSec ?? 0).toFixed(1)}s`
+                            : `${pt.percent.toFixed(0)}% • ${formatBytes(pt.bytesPerSecond)}/s`}
                         </span>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-sc-surface-deep overflow-hidden">
-                        <div className="h-full bg-sc-accent transition-all" style={{ width: `${pt.percent}%` }} />
+                        <div
+                          className="h-full bg-sc-accent transition-all"
+                          style={{
+                            width: `${
+                              snapshot.fileTransferStrategy === 'BUFFERED_STREAM'
+                                ? Math.min(100, Math.round(((pt.bufferAheadSec ?? 0) / 25) * 100))
+                                : pt.percent
+                            }%`
+                          }}
+                        />
                       </div>
                     </div>
                   ))}
@@ -442,15 +497,32 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
               ) : (
                 <div className="space-y-1 text-[11px]">
                   <div className="flex justify-between font-mono text-sc-text-muted">
-                    <span>{snapshot.guestStorageBackend || 'P2P'}</span>
                     <span>
-                      {snapshot.guestTransferPercent.toFixed(1)}% • {formatBytes(snapshot.guestTransferBps)}/s
+                      {snapshot.fileTransferStrategy === 'BUFFERED_STREAM'
+                        ? lsLabels.bufferAheadLabel
+                        : snapshot.guestStorageBackend || 'P2P'}
+                    </span>
+                    <span>
+                      {snapshot.fileTransferStrategy === 'BUFFERED_STREAM'
+                        ? `+${snapshot.guestBufferAheadSec.toFixed(1)}s / ${snapshot.guestTargetBufferSec}s`
+                        : `${snapshot.guestTransferPercent.toFixed(1)}% • ${formatBytes(snapshot.guestTransferBps)}/s`}
                     </span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-sc-surface-deep overflow-hidden">
                     <div
                       className="h-full bg-sc-accent transition-all"
-                      style={{ width: `${snapshot.guestTransferPercent}%` }}
+                      style={{
+                        width: `${
+                          snapshot.fileTransferStrategy === 'BUFFERED_STREAM'
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  (snapshot.guestBufferAheadSec / Math.max(1, snapshot.guestTargetBufferSec)) * 100
+                                )
+                              )
+                            : snapshot.guestTransferPercent
+                        }%`
+                      }}
                     />
                   </div>
                 </div>
@@ -537,7 +609,13 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
           {snapshot.theaterOpen && snapshot.role === 'HOST' && (
             <button
               type="button"
-              onClick={() => sendCommand({ action: 'CREATE_ROOM', streamMode: selectedMode })}
+              onClick={() =>
+                sendCommand({
+                  action: 'CREATE_ROOM',
+                  streamMode: selectedMode,
+                  fileTransferStrategy: selectedStrategy
+                })
+              }
               className="w-full py-2.5 px-3 rounded-xl bg-sc-accent hover:bg-sc-accent-hover text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
             >
               <Radio className="w-3.5 h-3.5" />

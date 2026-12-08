@@ -900,6 +900,7 @@ export interface NavigateToRoomVideoRes {
    ```typescript
    export type RoomType = 'WEB_SYNC' | 'LOCAL_STREAM';
    export type LocalStreamMode = 'MEDIA_STREAM' | 'FILE_TRANSFER';
+   export type FileTransferStrategy = 'BUFFERED_STREAM' | 'FULL_DOWNLOAD';
    export type MediaCaptureSource = 'VIDEO_ELEMENT' | 'DISPLAY_MEDIA';
    ```
    - 本地串流分享碼格式：`P2P-LS:<6碼房號>`（PeerJS 命名空間 `syncine-ls-<RoomID>`），與一般網頁同步 `P2P:<RoomID>` 明確隔離，並支援於 Popup / Side Panel 貼入後自動識別並導向本地放映室加入流程。
@@ -910,11 +911,17 @@ export interface NavigateToRoomVideoRes {
    - 透過 `RTCRtpSender.setParameters()` 支援動態調整碼率上限（`2.5 / 5 / 8 Mbps`）與解析度縮放（`720p / 1080p`）；換片時以 `replaceTrack()` 無縫切換。
    - 載入本地影片後自動檢查音訊軌解碼能力，若偵測無音訊軌或疑似不支援之 AC3/DTS 編碼即呈現提示 (`ERR_AUDIO_CODEC_UNSUPPORTED`)。
 
-3. **模式 2：P2P 資源直傳分享 (`FILE_TRANSFER`)**：
-   - 房主於 `theater.html` 選取本地影音檔＋外掛字幕，透過 `RTCDataChannel` 二進位分塊（固定 `64KB` chunk + `8-byte` Big-Endian Header：`[4-byte transferId][4-byte chunkIndex]`）搭配背壓流控（`bufferedAmount` 高水位 `4MB` 暫停、低水位 `1MB` 恢復）直接發送原始檔案給已核准觀眾。
-   - 觀眾端雙軌播放引擎：
-     - **軌道 2A (MSE Progressive)**：WebM 或經支援之 Fragmented MP4 優先嘗試 `MediaSource` + `SourceBuffer` 邊收邊播。
-     - **軌道 2B (OPFS / Blob 無損播放)**：一般 MP4 / 大檔寫入瀏覽器 Origin Private File System（不佔系統 RAM，離房／關閉分頁自動刪除暫存），不支援 OPFS 時安全降級至記憶體 Blob；載入完成後與房主透過共用權威定序引擎（`shared/syncSequencer.ts`）進行 Play / Pause / Seek / Heartbeat 100% 原畫質同步。
+3. **模式 2：P2P 資源直傳分享 (`FILE_TRANSFER` — 預設邊緩衝邊播，保留全量傳檔)**：
+   - 房主於 `theater.html` 選取本地影音檔＋外掛字幕，預設採用 **`BUFFERED_STREAM`（P2P 滑動緩衝串流）**，並保留 **`FULL_DOWNLOAD`（完整預載傳檔）** 供使用者手動切換：
+     - **預設子模式 2A (`BUFFERED_STREAM` — 滑動緩衝視窗串流)**：
+       1. 針對標準 `.mp4` 檔案，房主端採用本地靜態打包之純 JS `mp4box`（零 WASM、零 `eval`、零重編碼、100% 原畫質）按需增量切片成 fMP4 Initialization Segment 與 GOP Media Segments；針對 `.webm` 採用滑動位元組切片。
+       2. 實施 **信用額度式滑動緩衝流控（Credit-Based Sliding Window）**：觀眾端每 500ms 回報 `LS_BUFFER_CREDIT`（目前播放時間 `currentTime` 與 `bufferedEnd`）；房主預設僅維持 **25 秒前置緩衝**（超過 25 秒暫停推送、低於 **15 秒** 自動恢復推送），杜絕無條件灌入整部電影浪費頻寬。
+       3. 觀眾端實施 **已播區段自動回收**：當已播區段超過 **30 秒** 時呼叫 `sourceBuffer.remove(0, currentTime - 30)` 維持固定低記憶體佔用。
+       4. 支援 **關鍵幀隨機跳轉 (`LS_BUFFER_SEEK`)**：跳轉至尚未緩衝之進度時，房主直接定位至目標關鍵幀重新切片推送，無須下載跳過之區段。
+       5. 若檔案容器或編碼不受瀏覽器 MSE 支援（如 `.mkv` 或非支援編碼），即時回報 `ERR_MSE_CONTAINER_UNSUPPORTED` 並引導一鍵切換至 `FULL_DOWNLOAD` 或模式 1 畫面串流。
+     - **保留子模式 2B (`FULL_DOWNLOAD` — 完整預載傳檔)**：
+       - 透過 `RTCDataChannel` 64KB 二進位分塊與背壓流控（4MB 高水位暫停、1MB 低水位恢復）將完整原始檔案寫入瀏覽器 OPFS 磁碟沙盒（離房／關頁自動清理，必要時安全降級至記憶體 Blob）。
+   - 兩種子模式於就緒播放後，皆與房主共用權威定序引擎（`shared/syncSequencer.ts`）進行 Play / Pause / Seek / Heartbeat 100% 原畫質同步。
 
 4. **外掛字幕分離傳輸與向量渲染引擎**：
    - 純本地 TypeScript 解析 `.srt`、`.vtt`、`.ass`/`.ssa`（清除控制標籤與危險 HTML，杜絕 XSS，禁止 `dangerouslySetInnerHTML`）。
@@ -971,4 +978,5 @@ export interface NavigateToRoomVideoRes {
      - `ERR_FILE_TRANSFER_FAILED`
      - `ERR_STORAGE_QUOTA_EXCEEDED`
      - `ERR_SUBTITLE_PARSE_FAILED`
+     - `ERR_MSE_CONTAINER_UNSUPPORTED`
 

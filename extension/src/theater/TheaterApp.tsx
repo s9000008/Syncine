@@ -19,6 +19,7 @@ import {
   UserX
 } from 'lucide-react';
 import {
+  FileTransferStrategy,
   JoinRequest,
   LocalStreamMode,
   MediaCaptureSource,
@@ -70,6 +71,7 @@ export default function TheaterApp() {
 
   const [role, setRole] = useState<'HOST' | 'GUEST'>(initialParams.role);
   const [streamMode, setStreamMode] = useState<LocalStreamMode>(initialParams.mode);
+  const [fileTransferStrategy, setFileTransferStrategy] = useState<FileTransferStrategy>('BUFFERED_STREAM');
   const [captureSource, setCaptureSource] = useState<MediaCaptureSource>('VIDEO_ELEMENT');
   const [roomId, setRoomId] = useState<string>(initialParams.roomId);
   const [joinCodeInput, setJoinCodeInput] = useState<string>(
@@ -98,6 +100,8 @@ export default function TheaterApp() {
   const [audioWarning, setAudioWarning] = useState<boolean>(false);
   const [guestTransferPercent, setGuestTransferPercent] = useState<number>(0);
   const [guestTransferBps, setGuestTransferBps] = useState<number>(0);
+  const [guestBufferAheadSec, setGuestBufferAheadSec] = useState<number>(0);
+  const [guestTargetBufferSec, setGuestTargetBufferSec] = useState<number>(25);
   const [guestStorageBackend, setGuestStorageBackend] = useState<string>('');
   const [peerTransfers, setPeerTransfers] = useState<PeerTransferSnapshot[]>([]);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -135,7 +139,13 @@ export default function TheaterApp() {
     modeMediaStream: '模式 1：視窗畫面串流',
     modeMediaStreamDesc: '即時分享本地播放畫面與音訊，即點即看免等待',
     modeFileTransfer: '模式 2：P2P 資源直傳',
-    modeFileTransferDesc: '透過 DataChannel 分塊直傳原始檔案，原畫質無損同步',
+    modeFileTransferDesc: '透過 DataChannel 直傳原始資源（預設邊緩衝邊播，亦保留全量傳檔）',
+    strategyBufferedLabel: '邊緩衝邊播（預設）',
+    strategyBufferedHint: '維持約 25 秒前置緩衝並自動回收舊緩衝，快速起播且支援跳轉',
+    strategyFullLabel: '完整預載傳檔',
+    strategyFullHint: '透過 OPFS 磁碟沙盒完整傳完檔案後無損播放（相容非 MSE 格式）',
+    switchToFullFallbackBtn: '改用完整預載傳檔',
+    bufferAheadLabel: '前置緩衝',
     pickVideoBtn: '選取本地影片',
     pickSubtitleBtn: '載入外掛字幕 (.srt/.vtt/.ass)',
     dropHint: '拖放本地影片或外掛字幕檔至此處',
@@ -234,6 +244,7 @@ export default function TheaterApp() {
       onGuestApproved: (info) => {
         setRoomId(info.roomId);
         setStreamMode(info.streamMode);
+        setFileTransferStrategy(info.fileTransferStrategy || 'BUFFERED_STREAM');
         setAllowGuestControl(info.allowGuestControl);
         setConnectedPeerCount(info.memberCount);
         setGuestAwaitingApproval(false);
@@ -244,7 +255,14 @@ export default function TheaterApp() {
         if (nextMode === 'MEDIA_STREAM') {
           setGuestTransferPercent(0);
           setGuestTransferBps(0);
+          setGuestBufferAheadSec(0);
         }
+      },
+      onStrategyChanged: (nextStrategy) => {
+        setFileTransferStrategy(nextStrategy);
+        setGuestTransferPercent(0);
+        setGuestTransferBps(0);
+        setGuestBufferAheadSec(0);
       },
       onPermissionUpdated: (allow) => setAllowGuestControl(allow),
       onRemoteStreamReceived: (remoteStream) => {
@@ -287,6 +305,11 @@ export default function TheaterApp() {
         setGuestTransferPercent(percent);
         setGuestTransferBps(bps);
         setGuestStorageBackend(backend);
+      },
+      onGuestBufferStatus: (aheadSec, targetSec) => {
+        setGuestBufferAheadSec(aheadSec);
+        setGuestTargetBufferSec(targetSec);
+        setGuestStorageBackend('MSE_BUFFERED');
       },
       onGuestFileReady: (objectUrl, backend, isComplete) => {
         setGuestStorageBackend(backend);
@@ -397,11 +420,17 @@ export default function TheaterApp() {
   }, []);
 
   const handleCreateRoom = useCallback(
-    async (modeOverride?: LocalStreamMode, allowGuestOverride?: boolean) => {
+    async (
+      modeOverride?: LocalStreamMode,
+      allowGuestOverride?: boolean,
+      strategyOverride?: FileTransferStrategy
+    ) => {
       const targetMode = modeOverride || streamMode;
+      const targetStrategy = strategyOverride || fileTransferStrategy;
       const targetAllow = allowGuestOverride !== undefined ? allowGuestOverride : allowGuestControl;
       setRole('HOST');
       setStreamMode(targetMode);
+      setFileTransferStrategy(targetStrategy);
       setAllowGuestControl(targetAllow);
       setErrorCode(null);
 
@@ -409,6 +438,7 @@ export default function TheaterApp() {
         const customTurn = await loadCustomTurnConfig();
         const newRoomId = await managerRef.current!.createRoom({
           streamMode: targetMode,
+          fileTransferStrategy: targetStrategy,
           allowGuestControl: targetAllow,
           customTurn
         });
@@ -431,7 +461,7 @@ export default function TheaterApp() {
         setErrorCode(err?.message || 'ERR_P2P_SIGNAL_FAILED');
       }
     },
-    [allowGuestControl, refreshHostCaptureStream, streamMode, subtitleFileName]
+    [allowGuestControl, fileTransferStrategy, refreshHostCaptureStream, streamMode, subtitleFileName]
   );
 
   const handleJoinRoom = useCallback(async (rawCode?: string) => {
@@ -528,11 +558,26 @@ export default function TheaterApp() {
       }
     }, 3000);
 
+    // 觀眾端模式 2A (BUFFERED_STREAM) 每 500ms 回報滑動緩衝信用視窗並清理舊緩衝
+    const bufferCreditInterval = setInterval(() => {
+      const video = videoRef.current;
+      if (
+        role === 'GUEST' &&
+        status === 'CONNECTED' &&
+        streamMode === 'FILE_TRANSFER' &&
+        fileTransferStrategy === 'BUFFERED_STREAM' &&
+        video
+      ) {
+        managerRef.current?.reportGuestBufferStatus(video.currentTime || 0, video.paused);
+      }
+    }, 500);
+
     return () => {
       clearInterval(subInterval);
       clearInterval(heartbeatInterval);
+      clearInterval(bufferCreditInterval);
     };
-  }, [role, status, streamMode]);
+  }, [fileTransferStrategy, role, status, streamMode]);
 
   // 播放器事件同步（模式 2 雙向 / 模式 1 房主本地自動啟動 captureStream）
   const handleVideoLoadedData = () => {
@@ -566,6 +611,7 @@ export default function TheaterApp() {
       shareCode: roomId ? formatLocalStreamShareCode(roomId) : '',
       status,
       streamMode,
+      fileTransferStrategy,
       captureSource,
       allowGuestControl,
       connectedPeerCount,
@@ -583,6 +629,8 @@ export default function TheaterApp() {
       audioWarning,
       guestTransferPercent,
       guestTransferBps,
+      guestBufferAheadSec,
+      guestTargetBufferSec,
       guestStorageBackend,
       peerTransfers,
       errorCode,
@@ -594,8 +642,11 @@ export default function TheaterApp() {
       captureSource,
       connectedPeerCount,
       errorCode,
+      fileTransferStrategy,
       guestAwaitingApproval,
+      guestBufferAheadSec,
       guestStorageBackend,
+      guestTargetBufferSec,
       guestTransferBps,
       guestTransferPercent,
       maxBitrateMbps,
@@ -623,7 +674,7 @@ export default function TheaterApp() {
     async (cmd: LocalStreamBridgeCommand) => {
       switch (cmd.action) {
         case 'CREATE_ROOM':
-          await handleCreateRoom(cmd.streamMode, cmd.allowGuestControl);
+          await handleCreateRoom(cmd.streamMode, cmd.allowGuestControl, cmd.fileTransferStrategy);
           break;
         case 'JOIN_ROOM':
           setJoinCodeInput(formatLocalStreamShareCode(cmd.roomId));
@@ -647,6 +698,10 @@ export default function TheaterApp() {
           if (cmd.streamMode === 'MEDIA_STREAM') {
             await refreshHostCaptureStream();
           }
+          break;
+        case 'SET_FILE_STRATEGY':
+          setFileTransferStrategy(cmd.strategy);
+          await managerRef.current?.switchFileTransferStrategy(cmd.strategy);
           break;
         case 'SET_CAPTURE_SOURCE':
           setCaptureSource(cmd.captureSource);
@@ -681,7 +736,7 @@ export default function TheaterApp() {
           managerRef.current?.setAllowGuestControl(cmd.allowGuestControl);
           break;
         case 'RESEND_FILE_TO_ALL':
-          managerRef.current?.offerFileToAllGuests();
+          managerRef.current?.dispatchCurrentFileToAllGuests();
           break;
       }
     },
@@ -809,14 +864,29 @@ export default function TheaterApp() {
       {/* 主體區塊 */}
       <main className="flex-1 max-w-6xl w-full mx-auto p-4 md:p-6 flex flex-col gap-4">
         {errorCode && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs flex items-center justify-between gap-2">
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 flex-shrink-0" />
               <span>{translateReturnCode(errorCode)}</span>
             </div>
-            <button type="button" onClick={() => setErrorCode(null)} className="text-xs underline cursor-pointer">
-              ✕
-            </button>
+            <div className="flex items-center gap-2">
+              {role === 'HOST' && errorCode === 'ERR_MSE_CONTAINER_UNSUPPORTED' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorCode(null);
+                    setFileTransferStrategy('FULL_DOWNLOAD');
+                    void managerRef.current?.switchFileTransferStrategy('FULL_DOWNLOAD');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-sc-accent text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {lsLabels.switchToFullFallbackBtn}
+                </button>
+              )}
+              <button type="button" onClick={() => setErrorCode(null)} className="text-xs underline cursor-pointer">
+                ✕
+              </button>
+            </div>
           </div>
         )}
 
@@ -847,6 +917,16 @@ export default function TheaterApp() {
             onLoadedData={handleVideoLoadedData}
             onPlay={() => emitActiveSync('PLAY')}
             onPause={() => emitActiveSync('PAUSE')}
+            onSeeking={() => {
+              if (
+                role === 'GUEST' &&
+                streamMode === 'FILE_TRANSFER' &&
+                fileTransferStrategy === 'BUFFERED_STREAM' &&
+                videoRef.current
+              ) {
+                managerRef.current?.requestGuestBufferedSeekIfNeeded(videoRef.current.currentTime);
+              }
+            }}
             onSeeked={() => emitActiveSync('SEEK')}
             className="w-full h-full object-contain bg-black"
           />
@@ -894,9 +974,9 @@ export default function TheaterApp() {
           {role === 'GUEST' &&
             status === 'CONNECTED' &&
             streamMode === 'FILE_TRANSFER' &&
+            fileTransferStrategy === 'FULL_DOWNLOAD' &&
             guestTransferPercent > 0 &&
-            guestTransferPercent < 100 &&
-            guestStorageBackend !== 'MSE_PROGRESSIVE' && (
+            guestTransferPercent < 100 && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 p-6 text-center z-10">
                 <HardDriveUpload className="w-9 h-9 text-sc-accent-text animate-pulse" />
                 <div className="text-sm font-bold text-white">{lsLabels.guestReceivingFile}</div>
@@ -1024,6 +1104,45 @@ export default function TheaterApp() {
                     {subtitleFileName ? `${subtitleFileName} (${subtitleCues.length})` : lsLabels.pickSubtitleBtn}
                   </button>
 
+                  {streamMode === 'FILE_TRANSFER' && (
+                    <div className="w-full p-2.5 rounded-xl bg-sc-surface-deep/80 border border-sc-border space-y-2 mt-1">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          data-testid="strategy-buffered-btn"
+                          onClick={() => {
+                            setFileTransferStrategy('BUFFERED_STREAM');
+                            void managerRef.current?.switchFileTransferStrategy('BUFFERED_STREAM');
+                          }}
+                          className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                            fileTransferStrategy === 'BUFFERED_STREAM'
+                              ? 'bg-sc-accent/15 border-sc-accent text-sc-text'
+                              : 'bg-sc-surface border-sc-border text-sc-text-muted'
+                          }`}
+                        >
+                          <div className="text-[11px] font-bold">{lsLabels.strategyBufferedLabel}</div>
+                          <div className="text-[10px] text-sc-text-subtle mt-0.5">{lsLabels.strategyBufferedHint}</div>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="strategy-full-btn"
+                          onClick={() => {
+                            setFileTransferStrategy('FULL_DOWNLOAD');
+                            void managerRef.current?.switchFileTransferStrategy('FULL_DOWNLOAD');
+                          }}
+                          className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                            fileTransferStrategy === 'FULL_DOWNLOAD'
+                              ? 'bg-sc-accent/15 border-sc-accent text-sc-text'
+                              : 'bg-sc-surface border-sc-border text-sc-text-muted'
+                          }`}
+                        >
+                          <div className="text-[11px] font-bold">{lsLabels.strategyFullLabel}</div>
+                          <div className="text-[10px] text-sc-text-subtle mt-0.5">{lsLabels.strategyFullHint}</div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {streamMode === 'MEDIA_STREAM' && (
                     <button
                       type="button"
@@ -1139,7 +1258,7 @@ export default function TheaterApp() {
                 </div>
               )}
 
-              {/* 模式 2 各觀眾傳輸進度 */}
+              {/* 模式 2 各觀眾緩衝 / 傳輸進度 */}
               {role === 'HOST' && streamMode === 'FILE_TRANSFER' && peerTransfers.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   {peerTransfers.map((pt) => (
@@ -1147,16 +1266,49 @@ export default function TheaterApp() {
                       <div className="flex justify-between text-sc-text-muted font-mono">
                         <span>#{pt.shortId}</span>
                         <span>
-                          {pt.percent.toFixed(0)}% ({formatBytes(pt.bytesPerSecond)}/s)
+                          {fileTransferStrategy === 'BUFFERED_STREAM'
+                            ? `${lsLabels.bufferAheadLabel} +${(pt.bufferAheadSec ?? 0).toFixed(1)}s`
+                            : `${pt.percent.toFixed(0)}% (${formatBytes(pt.bytesPerSecond)}/s)`}
                         </span>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-sc-surface-deep overflow-hidden">
-                        <div className="h-full bg-sc-accent transition-all" style={{ width: `${pt.percent}%` }} />
+                        <div
+                          className="h-full bg-sc-accent transition-all"
+                          style={{
+                            width: `${
+                              fileTransferStrategy === 'BUFFERED_STREAM'
+                                ? Math.min(100, Math.round(((pt.bufferAheadSec ?? 0) / 25) * 100))
+                                : pt.percent
+                            }%`
+                          }}
+                        />
                       </div>
                     </div>
                   ))}
                 </div>
               )}
+
+              {role === 'GUEST' &&
+                status === 'CONNECTED' &&
+                streamMode === 'FILE_TRANSFER' &&
+                fileTransferStrategy === 'BUFFERED_STREAM' && (
+                  <div className="p-2 rounded-lg bg-sc-surface-deep border border-sc-border text-[11px] space-y-1">
+                    <div className="flex justify-between font-mono text-sc-text-muted">
+                      <span>{lsLabels.bufferAheadLabel}</span>
+                      <span>
+                        +{guestBufferAheadSec.toFixed(1)}s / {guestTargetBufferSec}s
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-sc-surface overflow-hidden">
+                      <div
+                        className="h-full bg-sc-accent transition-all"
+                        style={{
+                          width: `${Math.min(100, Math.round((guestBufferAheadSec / Math.max(1, guestTargetBufferSec)) * 100))}%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
             </div>
 
             {/* 字幕微調快速列 */}

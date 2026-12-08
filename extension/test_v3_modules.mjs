@@ -47,6 +47,8 @@ async function run() {
 
   const subtitleMod = await bundleTsModule('src/theater/subtitleParser.ts', 'v3_subtitle.mjs');
   const chunkMod = await bundleTsModule('src/theater/p2p/chunkProtocol.ts', 'v3_chunk.mjs');
+  const bufferMod = await bundleTsModule('src/theater/p2p/bufferController.ts', 'v3_buffer.mjs');
+  const bridgeMod = await bundleTsModule('src/theater/localStreamBridge.ts', 'v3_bridge.mjs');
   const themeMod = await bundleTsModule('src/theme/theme.ts', 'v3_theme.mjs');
   const parserMod = await bundleTsModule('src/utils/connectionParser.ts', 'v3_conn_parser.mjs');
 
@@ -119,6 +121,52 @@ Dialogue: 0,0:01:02.50,0:01:06.00,Default,,0,0,0,,{\\an8\\fad(100,100)}你好, �
   assert(chunkMod.shouldResumeFromBackpressure(1024 * 1024) === true, 'bufferedAmount 降至 1MB 低水位恢復傳輸');
   const prog = chunkMod.computeTransferProgress(50, 100, 3_200_000, 6_400_000, 1000);
   assert(prog.percent === 50 && prog.bytesPerSecond === 3_200_000, '傳輸進度百分比與吞吐速率計算精準');
+
+  console.log('\n--- 2.5 模式 2A 滑動緩衝視窗流控與 MSE 多包重組測試 (預設模式) ---');
+  assert(
+    bridgeMod.INITIAL_LOCAL_STREAM_SNAPSHOT.fileTransferStrategy === 'BUFFERED_STREAM',
+    '模式 2 預設傳輸策略為 BUFFERED_STREAM (邊緩衝邊播) 而非全量傳檔'
+  );
+  const w1 = bufferMod.evaluateBufferWindow({ currentTime: 10, bufferedEnd: 20, currentlyPaused: false });
+  assert(w1.bufferAheadSec === 10 && w1.shouldSend === true && !w1.isPausedByWindow, '前置緩衝 10s (<25s) 維持推送');
+  const w2 = bufferMod.evaluateBufferWindow({ currentTime: 10, bufferedEnd: 36, currentlyPaused: false });
+  assert(w2.bufferAheadSec === 26 && w2.shouldSend === false && w2.isPausedByWindow, '前置緩衝達 26s (>=25s) 觸發視窗暫停推送');
+  const w3 = bufferMod.evaluateBufferWindow({ currentTime: 16, bufferedEnd: 36, currentlyPaused: true });
+  assert(w3.bufferAheadSec === 20 && w3.shouldSend === false && w3.isPausedByWindow, '遲滯區間 20s (15s~25s) 維持暫停避免頻繁震盪');
+  const w4 = bufferMod.evaluateBufferWindow({ currentTime: 22, bufferedEnd: 36, currentlyPaused: true });
+  assert(w4.bufferAheadSec === 14 && w4.shouldSend === true && !w4.isPausedByWindow, '前置緩衝降至 14s (<=15s) 自動恢復推送');
+
+  assert(bufferMod.computeEvictionRange(0, 20) === null, '播放時間 20s (<30s 保留區) 不回收舊緩衝');
+  const evict = bufferMod.computeEvictionRange(0, 100);
+  assert(evict !== null && evict.start === 0 && evict.end === 70, '播放時間 100s 正確回收 [0, 70] 舊緩衝防記憶體膨脹');
+
+  const largeSeg = new Uint8Array(150_000);
+  for (let i = 0; i < largeSeg.length; i++) largeSeg[i] = i & 0xff;
+  const msePackets = bufferMod.splitMseSegmentIntoPackets({
+    transferId: 98765,
+    trackId: 1,
+    segmentIndex: 7,
+    isInit: false,
+    data: largeSeg,
+    maxPartBytes: 65536
+  });
+  assert(msePackets.length === 3, '150KB GOP 分段正確拆分為 3 個 <=64KB MSE 訊框');
+  assert(bufferMod.isMseSegmentPacket(msePackets[0]) === true, '16-byte Magic Header 正確識別 MSE 分段封包');
+  assert(bufferMod.isMseSegmentPacket(encoded) === false, '8-byte 全量分塊不誤判為 MSE 分段封包');
+  const reassembler = new bufferMod.MseSegmentReassembler();
+  let assembled = null;
+  for (const pkt of msePackets) {
+    const dec = bufferMod.decodeMseSegmentPacket(pkt);
+    assert(dec !== null && dec.transferId === 98765 && dec.trackId === 1, 'MSE 訊框標頭解碼正確');
+    assembled = reassembler.push(dec);
+  }
+  assert(
+    assembled !== null &&
+      assembled.data.byteLength === largeSeg.byteLength &&
+      assembled.data[0] === largeSeg[0] &&
+      assembled.data[149_999] === largeSeg[149_999],
+    'MseSegmentReassembler 多包重組位元組級 100% 完整還原'
+  );
 
   console.log('\n--- 3. 系統跟隨與 5 色系主題系統測試 ---');
   assert(

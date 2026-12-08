@@ -17,7 +17,24 @@ export type RoomType = 'WEB_SYNC' | 'LOCAL_STREAM';
 
 export type LocalStreamMode = 'MEDIA_STREAM' | 'FILE_TRANSFER';
 
+export type FileTransferStrategy = 'BUFFERED_STREAM' | 'FULL_DOWNLOAD';
+
 export type MediaCaptureSource = 'VIDEO_ELEMENT' | 'DISPLAY_MEDIA';
+
+export interface MseTrackDescriptor {
+  trackId: number;
+  kind: 'video' | 'audio' | 'muxed';
+  mimeCodec: string;
+}
+
+export interface LocalStreamMseInitMeta {
+  transferId: number;
+  fileName: string;
+  fileSize: number;
+  durationSec: number;
+  tracks: MseTrackDescriptor[];
+  targetBufferAheadSec: number;
+}
 
 export interface SubtitleCue {
   start: number;
@@ -32,6 +49,7 @@ export interface LocalStreamFileMeta {
   mimeType: string;
   chunkSize: number;
   totalChunks: number;
+  strategy?: FileTransferStrategy;
 }
 
 export interface CustomIceServerConfig {
@@ -46,6 +64,7 @@ export type LocalStreamDataMessage =
       type: 'LS_JOIN_APPROVED';
       roomId: string;
       streamMode: LocalStreamMode;
+      fileTransferStrategy?: FileTransferStrategy;
       allowGuestControl: boolean;
       memberCount: number;
       hasSubtitle: boolean;
@@ -53,6 +72,7 @@ export type LocalStreamDataMessage =
     }
   | { type: 'LS_JOIN_REJECTED'; reason: string }
   | { type: 'LS_MODE_CHANGED'; streamMode: LocalStreamMode }
+  | { type: 'LS_STRATEGY_CHANGED'; strategy: FileTransferStrategy }
   | { type: 'LS_SUBTITLE_SYNC'; title: string; cues: SubtitleCue[]; offsetSec: number }
   | { type: 'LS_SUBTITLE_CLEAR' }
   | { type: 'LS_SUBTITLE_TIMECODE'; currentTime: number; paused: boolean; playbackRate: number; timestamp: number }
@@ -60,6 +80,28 @@ export type LocalStreamDataMessage =
   | { type: 'LS_FILE_ACCEPT'; transferId: number; resumeFromChunk?: number }
   | { type: 'LS_FILE_COMPLETE'; transferId: number; totalChunks: number }
   | { type: 'LS_FILE_ABORT'; transferId: number; reason?: string }
+  | { type: 'LS_MSE_INIT'; meta: LocalStreamMseInitMeta }
+  | {
+      type: 'LS_MSE_SEGMENT_META';
+      transferId: number;
+      trackId: number;
+      segmentIndex: number;
+      byteLength: number;
+      isInit: boolean;
+      startSec?: number;
+      endSec?: number;
+      isLast?: boolean;
+    }
+  | {
+      type: 'LS_BUFFER_CREDIT';
+      transferId: number;
+      currentTime: number;
+      bufferedEnd: number;
+      targetAheadSec: number;
+      paused: boolean;
+    }
+  | { type: 'LS_BUFFER_SEEK'; transferId: number; targetTimeSec: number }
+  | { type: 'LS_MSE_EOS'; transferId: number }
   | { type: 'LS_SYNC_STATE'; data: SyncData }
   | { type: 'LS_SYNC_SEQ_ACK'; seq: number; action?: 'PLAY' | 'PAUSE' | 'SEEK'; currentTime?: number; paused?: boolean }
   | { type: 'LS_TOGGLE_PERMISSION'; allowGuestControl: boolean }
