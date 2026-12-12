@@ -51,7 +51,7 @@ assert(manifestContent.name === '__MSG_appName__', 'Manifest 名稱使用 i18n p
 assert(manifestContent.description === '__MSG_appDesc__', 'Manifest 描述使用 i18n placeholder');
 assert(manifestContent.action?.default_title === '__MSG_actionTitle__', 'Manifest 預設標題使用 i18n placeholder');
 
-const expectedLocales = ['zh_TW', 'en', 'ja', 'zh_CN'];
+const expectedLocales = ['zh_TW', 'en', 'ja', 'zh_CN', 'ko'];
 const requiredKeys = ['appName', 'appDesc', 'actionTitle'];
 
 for (const loc of expectedLocales) {
@@ -93,6 +93,7 @@ function simulateDetect(mockGetUILang, mockNavLang) {
 
   const lower = raw.toLowerCase();
   if (lower.startsWith('ja')) return 'ja-JP';
+  if (lower.startsWith('ko')) return 'ko-KR';
   if (lower.startsWith('zh')) {
     if (lower.includes('tw') || lower.includes('hk') || lower.includes('mo') || lower.includes('hant')) {
       return 'zh-TW';
@@ -104,6 +105,8 @@ function simulateDetect(mockGetUILang, mockNavLang) {
 
 assert(simulateDetect('ja', '') === 'ja-JP', '識別 "ja" 為 ja-JP (日語)');
 assert(simulateDetect('ja-JP', '') === 'ja-JP', '識別 "ja-JP" 為 ja-JP (日語)');
+assert(simulateDetect('ko', '') === 'ko-KR', '識別 "ko" 為 ko-KR (韓語)');
+assert(simulateDetect('ko-KR', '') === 'ko-KR', '識別 "ko-KR" 為 ko-KR (韓語)');
 assert(simulateDetect('zh-TW', '') === 'zh-TW', '識別 "zh-TW" 為 zh-TW (繁中)');
 assert(simulateDetect('zh-HK', '') === 'zh-TW', '識別 "zh-HK" 為 zh-TW (繁中)');
 assert(simulateDetect('zh-Hant', '') === 'zh-TW', '識別 "zh-Hant" 為 zh-TW (繁中)');
@@ -167,7 +170,7 @@ for (const legacy of legacyMappings) {
 // ----------------------------------------------------
 console.log('\n--- 模組 4: 四大語系字典檔案鍵值對齊走查 ---');
 
-const localeFiles = ['zh-TW.ts', 'en-US.ts', 'ja-JP.ts', 'zh-CN.ts'];
+const localeFiles = ['zh-TW.ts', 'en-US.ts', 'ja-JP.ts', 'zh-CN.ts', 'ko-KR.ts'];
 for (const file of localeFiles) {
   const filePath = path.join(__dirname, 'src/locales', file);
   assert(fs.existsSync(filePath), `語系檔案 ${file} 存在`);
@@ -191,6 +194,10 @@ for (const file of localeFiles) {
   assert(content.includes('footerFeedbackBtn:'), `${file} 包含 footerFeedbackBtn 回報按鈕`);
   assert(content.includes('footerFeedbackTooltip:'), `${file} 包含 footerFeedbackTooltip 懸停提示`);
   assert(content.includes('genericModeConnected:'), `${file} 包含 genericModeConnected 通用模式翻譯`);
+  assert(content.includes('platformConnected:'), `${file} 包含 platformConnected 參數化平台連線翻譯`);
+  assert(content.includes('optionalPermissionNeeded:'), `${file} 包含 optionalPermissionNeeded 按需授權提示翻譯`);
+  assert(content.includes('grantPermissionBtn:'), `${file} 包含 grantPermissionBtn 啟用授權按鈕翻譯`);
+  assert(content.includes('regionLabels:'), `${file} 包含 regionLabels 9 大區域篩選標籤翻譯`);
   assert(content.includes('unlockToastOn:'), `${file} 包含 unlockToastOn 彩蛋開啟提示`);
   assert(content.includes('unlockToastOff:'), `${file} 包含 unlockToastOff 彩蛋關閉提示`);
   assert(content.includes('unlockBadgeTooltip:'), `${file} 包含 unlockBadgeTooltip 徽章提示`);
@@ -370,7 +377,7 @@ function sanitizeLanguage(lang) {
 }
 
 // 支援語系合法性測試
-const supportedLangs = ['zh-TW', 'en-US', 'ja-JP', 'zh-CN'];
+const supportedLangs = ['zh-TW', 'en-US', 'ja-JP', 'zh-CN', 'ko-KR'];
 for (const lang of supportedLangs) {
   assert(sanitizeLanguage(lang) === lang, `合法支援語系 ${lang} 順利通過驗證`);
 }
@@ -537,8 +544,8 @@ assert(
 );
 
 // 6. Chrome 商店 _locales/messages.json 字數上限 (<=132)、防關鍵字堆砌 (<=3 平台) 與隱藏候選名單不外洩驗證
-const storeLocales = ['zh_TW', 'en', 'ja', 'zh_CN'];
-const hiddenKeywords = ['anime1', 'litv', 'wetv', 'dailymotion', 'hulu', 'peacock', 'paramount', 'hbogoasia'];
+const storeLocales = ['zh_TW', 'en', 'ja', 'zh_CN', 'ko'];
+const hiddenKeywords = ['anime1', 'kktv', 'hulu', 'hbogoasia'];
 const platformBrandMatchers = [
   { id: 'youtube', regex: /youtube/i },
   { id: 'netflix', regex: /netflix/i },

@@ -2,7 +2,7 @@
  * Syncine 前後端共用通訊協定、網址標準化與執行期 Payload 驗證 (Single Source of Truth)
  */
 
-import { PLATFORM_REGISTRY, TWITCH_EXCLUDED_PATHS } from './platforms';
+import { KICK_EXCLUDED_PATHS, PLATFORM_REGISTRY, TWITCH_EXCLUDED_PATHS } from './platforms';
 export {
   applySyncSequence,
   type SyncSequenceAction,
@@ -275,6 +275,9 @@ export interface ExtensionMessage {
     | 'BG_CLEAR_PLAYLIST_INTENT'
     | 'CS_PLAYLIST_INTENT_SYNCED'
     | 'CS_PARENT_URL_UPDATED'
+    // v2.14.0 MV3 動態按需網域授權訊息
+    | 'BG_CHECK_OPTIONAL_PERMISSION'
+    | 'BG_OPTIONAL_PERMISSION_GRANTED'
     | 'OFFSCREEN_GET_DIAGNOSTIC';
   payload?: any;
   targetPeerId?: string;
@@ -471,6 +474,498 @@ function extractBilibiliTarget(
   return null;
 }
 
+interface GlobalPlatformUrlRule {
+  id: string;
+  hostMatch: (host: string) => boolean;
+  extractId: (url: URL, host: string) => string | null;
+  canonical?: (url: URL, host: string, extractedId: string) => string;
+}
+
+function stripTrailingSlash(pathname: string): string {
+  return pathname.replace(/\/+$/, '') || '/';
+}
+
+const GLOBAL_PLATFORM_URL_RULES: readonly GlobalPlatformUrlRule[] = [
+  // --- 預授權轉正 6 站 ---
+  {
+    id: 'litv',
+    hostMatch: (h) => h === 'litv.tv' || h.endsWith('.litv.tv'),
+    extractId: (url) => {
+      const cid = url.searchParams.get('content_id') || url.searchParams.get('id') || url.searchParams.get('brd_id');
+      if (cid) return cid;
+      const m = url.pathname.match(/^\/(?:vod|drama|anime|movie|show|variety)\/(.+)/i);
+      if (m && m[1]) {
+        const clean = m[1].replace(/\/+$/, '');
+        if (clean.includes('/') || clean.includes('content') || clean.includes('watch')) return clean;
+      }
+      return null;
+    },
+    canonical: (url) => buildCleanGenericUrl(url)
+  },
+  {
+    id: 'wetv',
+    hostMatch: (h) => h === 'wetv.vip' || h.endsWith('.wetv.vip'),
+    extractId: (url) => {
+      const m = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?/i);
+      return m ? (m[2] ? `${m[1]}/${m[2]}` : m[1]) : null;
+    },
+    canonical: (url) => `https://wetv.vip${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'bilibili_tv',
+    hostMatch: (h) => h === 'bilibili.tv' || h.endsWith('.bilibili.tv'),
+    extractId: (url) => {
+      const m = url.pathname.match(/\/(play|video)\/([0-9]+)(?:\/([0-9]+))?/i);
+      if (!m) return null;
+      return m[3] ? `${m[1].toLowerCase()}:${m[2]}/${m[3]}` : `${m[1].toLowerCase()}:${m[2]}`;
+    },
+    canonical: (url) => `https://www.bilibili.tv${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'dailymotion',
+    hostMatch: (h) => h === 'dailymotion.com' || h.endsWith('.dailymotion.com'),
+    extractId: (url) => url.pathname.match(/\/video\/([a-zA-Z0-9]+)/i)?.[1] || null,
+    canonical: (_url, _h, id) => `https://www.dailymotion.com/video/${id}`
+  },
+  {
+    id: 'peacock',
+    hostMatch: (h) => h === 'peacocktv.com' || h.endsWith('.peacocktv.com'),
+    extractId: (url) => url.pathname.match(/^\/watch\/(?:playback\/)?([a-zA-Z0-9_\/-]+)/i)?.[1]?.replace(/\/+$/, '') || null,
+    canonical: (url) => `https://www.peacocktv.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'paramount',
+    hostMatch: (h) => h === 'paramountplus.com' || h.endsWith('.paramountplus.com'),
+    extractId: (url) => {
+      const vid = url.pathname.match(/\/video\/([a-zA-Z0-9_-]+)/i)?.[1];
+      if (vid) return `video:${vid}`;
+      const m = url.pathname.match(/\/(shows|movies)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://www.paramountplus.com${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🌍 全球跨區 (5 站) ---
+  {
+    id: 'kick',
+    hostMatch: (h) => h === 'kick.com' || h.endsWith('.kick.com'),
+    extractId: (url) => {
+      const vod = url.pathname.match(/\/(?:video|videos)\/([a-zA-Z0-9_-]+)/i)?.[1];
+      if (vod) return `video:${vod}`;
+      const clip = url.pathname.match(/\/clips\/([a-zA-Z0-9_-]+)/i)?.[1];
+      if (clip) return `clip:${clip}`;
+      const segs = url.pathname.split('/').filter(Boolean);
+      if (segs.length === 1 && !KICK_EXCLUDED_PATHS.includes(segs[0].toLowerCase())) {
+        return `channel:${segs[0].toLowerCase()}`;
+      }
+      return null;
+    },
+    canonical: (url) => `https://kick.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'tubi',
+    hostMatch: (h) => h === 'tubitv.com' || h.endsWith('.tubitv.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/(movies|tv-shows)\/([0-9]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://tubitv.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'plutotv',
+    hostMatch: (h) => h === 'pluto.tv' || h.endsWith('.pluto.tv'),
+    extractId: (url) => {
+      const m = url.pathname.match(/\/(live-tv|on-demand\/(?:movies|series))\/(.+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2].replace(/\/+$/, '')}` : null;
+    },
+    canonical: (url) => `https://pluto.tv${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'viki',
+    hostMatch: (h) => h === 'viki.com' || h.endsWith('.viki.com'),
+    extractId: (url) => url.pathname.match(/^\/videos\/([0-9]+v)/i)?.[1] || null,
+    canonical: (url) => `https://www.viki.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'mubi',
+    hostMatch: (h) => h === 'mubi.com' || h.endsWith('.mubi.com'),
+    extractId: (url) =>
+      url.pathname.match(/\/films\/([a-zA-Z0-9_-]+)\/watch/i)?.[1] ||
+      url.pathname.match(/\/watch\/([a-zA-Z0-9_-]+)/i)?.[1] ||
+      null,
+    canonical: (url) => `https://mubi.com${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🇨🇳 大中華補齊 (3 站) ---
+  {
+    id: 'youku',
+    hostMatch: (h) => h === 'youku.com' || h.endsWith('.youku.com'),
+    extractId: (url) => url.pathname.match(/\/v_show\/id_([a-zA-Z0-9=_-]+)\.html/i)?.[1] || null,
+    canonical: (_url, _h, id) => `https://v.youku.com/v_show/id_${id}.html`
+  },
+  {
+    id: 'qqvideo',
+    hostMatch: (h) => h === 'v.qq.com',
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/x\/(cover|page)\/([a-zA-Z0-9]+)(?:\/([a-zA-Z0-9]+))?\.html/i);
+      if (!m) return null;
+      return m[3] ? `${m[1].toLowerCase()}:${m[2]}/${m[3]}` : `${m[1].toLowerCase()}:${m[2]}`;
+    },
+    canonical: (url) => `https://v.qq.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'mgtv',
+    hostMatch: (h) => h === 'mgtv.com' || h.endsWith('.mgtv.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/b\/([0-9]+)\/([0-9]+)\.html/i);
+      return m ? `${m[1]}/${m[2]}` : null;
+    },
+    canonical: (_url, _h, id) => `https://www.mgtv.com/b/${id}.html`
+  },
+  // --- 🇯🇵 日本 (4 站) ---
+  {
+    id: 'abema',
+    hostMatch: (h) => h === 'abema.tv' || h.endsWith('.abema.tv'),
+    extractId: (url) => {
+      const ep = url.pathname.match(/^\/video\/episode\/([a-zA-Z0-9_-]+)/i)?.[1];
+      if (ep) return `ep:${ep}`;
+      const ch = url.pathname.match(/^\/(channels|now-on-air)\/([a-zA-Z0-9_-]+)/i);
+      return ch ? `${ch[1].toLowerCase()}:${ch[2]}` : null;
+    },
+    canonical: (url) => `https://abema.tv${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'tver',
+    hostMatch: (h) => h === 'tver.jp' || h.endsWith('.tver.jp'),
+    extractId: (url) => {
+      const ep = url.pathname.match(/^\/episodes\/(ep[a-zA-Z0-9]+)/i)?.[1];
+      if (ep) return ep;
+      const live = url.pathname.match(/^\/live\/([a-zA-Z0-9_-]+)/i)?.[1];
+      return live ? `live:${live}` : null;
+    },
+    canonical: (url) => `https://tver.jp${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'unext',
+    hostMatch: (h) => h === 'video.unext.jp',
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/play\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/i);
+      return m ? `${m[1]}/${m[2]}` : null;
+    },
+    canonical: (_url, _h, id) => `https://video.unext.jp/play/${id}`
+  },
+  {
+    id: 'danime',
+    hostMatch: (h) => h === 'animestore.docomo.ne.jp',
+    extractId: (url) => (url.pathname.includes('/animestore/sc_d_pc') ? url.searchParams.get('partId') : null),
+    canonical: (_url, _h, id) => `https://animestore.docomo.ne.jp/animestore/sc_d_pc?partId=${encodeURIComponent(id)}`
+  },
+  // --- 🇰🇷 韓國 (5 站) ---
+  {
+    id: 'chzzk',
+    hostMatch: (h) => h === 'chzzk.naver.com',
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/(live|video|clips)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://chzzk.naver.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'soop',
+    hostMatch: (h) => h === 'sooplive.co.kr' || h.endsWith('.sooplive.co.kr'),
+    extractId: (url, host) => {
+      if (host === 'vod.sooplive.co.kr') {
+        const vod = url.pathname.match(/^\/player\/([0-9]+)/i)?.[1];
+        return vod ? `vod:${vod}` : null;
+      }
+      if (host === 'play.sooplive.co.kr') {
+        const m = url.pathname.match(/^\/([a-zA-Z0-9_-]+)(?:\/([0-9]+))?/i);
+        return m ? (m[2] ? `live:${m[1]}/${m[2]}` : `live:${m[1]}`) : null;
+      }
+      return null;
+    },
+    canonical: (url, host) => `https://${host}${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'tving',
+    hostMatch: (h) => h === 'tving.com' || h.endsWith('.tving.com'),
+    extractId: (url) => url.pathname.match(/^\/player\/([A-Za-z0-9._-]+)/i)?.[1] || null,
+    canonical: (_url, _h, id) => `https://www.tving.com/player/${id}`
+  },
+  {
+    id: 'wavve',
+    hostMatch: (h) => h === 'wavve.com' || h.endsWith('.wavve.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/player\/(vod|movie|live)/i);
+      if (!m) return null;
+      const cid =
+        url.searchParams.get('contentid') || url.searchParams.get('movieid') || url.searchParams.get('channelid');
+      return cid ? `${m[1].toLowerCase()}:${cid}` : null;
+    },
+    canonical: (url) => {
+      const type = url.pathname.match(/^\/player\/(vod|movie|live)/i)?.[1]?.toLowerCase() || 'vod';
+      const key = url.searchParams.has('contentid')
+        ? 'contentid'
+        : url.searchParams.has('movieid')
+          ? 'movieid'
+          : 'channelid';
+      const val = url.searchParams.get(key) || '';
+      return `https://www.wavve.com/player/${type}?${key}=${encodeURIComponent(val)}`;
+    }
+  },
+  {
+    id: 'coupangplay',
+    hostMatch: (h) => h === 'coupangplay.com' || h.endsWith('.coupangplay.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/(play|titles)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://www.coupangplay.com${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🌴 東南亞 (5 站) ---
+  {
+    id: 'viu',
+    hostMatch: (h) => h === 'viu.com' || h.endsWith('.viu.com'),
+    extractId: (url) => url.pathname.match(/\/vod\/([0-9]+)/i)?.[1] || null,
+    canonical: (url) => `https://www.viu.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'vidio',
+    hostMatch: (h) => h === 'vidio.com' || h.endsWith('.vidio.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/(watch|live|premier)\/([0-9]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://www.vidio.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'mewatch',
+    hostMatch: (h) => h === 'mewatch.sg' || h.endsWith('.mewatch.sg'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/(watch|channels)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://www.mewatch.sg${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'trueid',
+    hostMatch: (h) =>
+      h === 'movie.trueid.net' || h === 'tv.trueid.net' || h === 'watch.trueid.net' || h === 'ttid.co',
+    extractId: (url, host) => {
+      if (host === 'ttid.co') {
+        const clean = url.pathname.replace(/^\/+|\/+$/g, '');
+        return clean ? `short:${clean}` : null;
+      }
+      const m = url.pathname.match(/\/(watch|detail|live|series|movie)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url, host) => `https://${host}${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'iwanttfc',
+    hostMatch: (h) => h === 'iwanttfc.com' || h.endsWith('.iwanttfc.com'),
+    extractId: (url) => {
+      const pathMatch = url.pathname.match(/^\/(watch|video)\/([a-zA-Z0-9_-]+)/i);
+      if (pathMatch) return `${pathMatch[1].toLowerCase()}:${pathMatch[2]}`;
+      const hashMatch = url.hash.match(/^#!\/hero\/([a-zA-Z0-9_-]+)/i);
+      return hashMatch ? `hero:${hashMatch[1]}` : null;
+    },
+    canonical: (url) =>
+      url.hash && /^#!\/hero\//i.test(url.hash)
+        ? `https://www.iwanttfc.com/${url.hash}`
+        : `https://www.iwanttfc.com${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🇮🇳 印度／南亞 (3 站) ---
+  {
+    id: 'jiohotstar',
+    hostMatch: (h) => h === 'hotstar.com' || h.endsWith('.hotstar.com') || h === 'jiohotstar.com' || h.endsWith('.jiohotstar.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/\/(?:shows|movies|sports|tv)\/.+\/([0-9]+)(?:\/watch)?/i);
+      if (m?.[1]) return m[1];
+      const w = url.pathname.match(/\/watch\/([a-zA-Z0-9_-]+)/i);
+      return w?.[1] || null;
+    },
+    canonical: (url, host) => `https://${host}${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'sonyliv',
+    hostMatch: (h) => h === 'sonyliv.com' || h.endsWith('.sonyliv.com'),
+    extractId: (url) => url.pathname.match(/(?:^|[-/])([0-9]{6,})(?:\/|$)/i)?.[1] || null,
+    canonical: (url) => `https://www.sonyliv.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'zee5',
+    hostMatch: (h) => h === 'zee5.com' || h.endsWith('.zee5.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/\/(?:movies|tv-shows|web-series)\/details\/[^/]+\/([a-zA-Z0-9_-]+)/i);
+      return m?.[1] || null;
+    },
+    canonical: (url) => `https://www.zee5.com${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🇦🇺🇳🇿 澳洲與紐西蘭 (5 站) ---
+  {
+    id: 'stan',
+    hostMatch: (h) => h === 'stan.com.au' || h.endsWith('.stan.com.au'),
+    extractId: (url) => url.pathname.match(/^\/programs\/([0-9]+)\/play/i)?.[1] || null,
+    canonical: (_url, _h, id) => `https://play.stan.com.au/programs/${id}/play`
+  },
+  {
+    id: 'binge',
+    hostMatch: (h) => h === 'binge.com.au' || h.endsWith('.binge.com.au'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/(?:shows\/(show-[a-zA-Z0-9_-]+)|movies\/(movie-[a-zA-Z0-9_-]+)|player\/([a-zA-Z0-9_-]+))/i);
+      return m ? m[1] || m[2] || `player:${m[3]}` : null;
+    },
+    canonical: (url) => `https://binge.com.au${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'abciview',
+    hostMatch: (h) => h === 'iview.abc.net.au',
+    extractId: (url) => url.pathname.match(/\/video\/([A-Za-z0-9]+)/i)?.[1] || null,
+    canonical: (url) => `https://iview.abc.net.au${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'sbsondemand',
+    hostMatch: (h) => h === 'www.sbs.com.au',
+    extractId: (url) => url.pathname.match(/^\/ondemand\/.*watch\/([0-9]+)/i)?.[1] || null,
+    canonical: (url) => `https://www.sbs.com.au${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'tvnz',
+    hostMatch: (h) => h === 'tvnz.co.nz' || h.endsWith('.tvnz.co.nz'),
+    extractId: (url) => {
+      const ep = url.pathname.match(/^\/shows\/([a-zA-Z0-9_-]+)\/episodes\/([a-zA-Z0-9_-]+)/i);
+      if (ep) return `${ep[1]}:${ep[2]}`;
+      const mv = url.pathname.match(/^\/movies\/([a-zA-Z0-9_-]+)/i);
+      return mv ? `movie:${mv[1]}` : null;
+    },
+    canonical: (url) => `https://www.tvnz.co.nz${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🇪🇺🇬🇧 歐洲 (8 站) ---
+  {
+    id: 'bbciplayer',
+    hostMatch: (h) => h === 'www.bbc.co.uk',
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/iplayer\/(episode|live)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://www.bbc.co.uk${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'itvx',
+    hostMatch: (h) => h === 'itv.com' || h.endsWith('.itv.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/watch\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1]}/${m[2]}` : null;
+    },
+    canonical: (url) => `https://www.itv.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'channel4',
+    hostMatch: (h) => h === 'channel4.com' || h.endsWith('.channel4.com'),
+    extractId: (url) => url.pathname.match(/^\/programmes\/[a-zA-Z0-9_-]+\/on-demand\/([0-9-]+)/i)?.[1] || null,
+    canonical: (url) => `https://www.channel4.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'arte',
+    hostMatch: (h) => h === 'arte.tv' || h.endsWith('.arte.tv'),
+    extractId: (url) => url.pathname.match(/^\/[a-z]{2}\/videos\/([0-9A-Za-z-]+)/i)?.[1] || null,
+    canonical: (url) => `https://www.arte.tv${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'canalplus',
+    hostMatch: (h) => h === 'canalplus.com' || h.endsWith('.canalplus.com'),
+    extractId: (url) => {
+      const hId = url.pathname.match(/\/h\/([0-9_]+)/i)?.[1];
+      if (hId) return `h:${hId}`;
+      const live = url.pathname.match(/^\/live\/([a-zA-Z0-9_-]+)/i)?.[1];
+      return live ? `live:${live}` : null;
+    },
+    canonical: (url) => `https://www.canalplus.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'joyn',
+    hostMatch: (h) => h === 'joyn.de' || h.endsWith('.joyn.de'),
+    extractId: (url) => {
+      const m = url.pathname.match(/^\/play\/(serien|filme|live-tv|sport)\/([a-zA-Z0-9_\/-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2].replace(/\/+$/, '')}` : null;
+    },
+    canonical: (url) => `https://www.joyn.de${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'rtveplay',
+    hostMatch: (h) => h === 'www.rtve.es',
+    extractId: (url) => url.pathname.match(/^\/play\/videos\/.+\/([0-9]+)\/?$/i)?.[1] || null,
+    canonical: (url) => `https://www.rtve.es${stripTrailingSlash(url.pathname)}/`
+  },
+  {
+    id: 'raiplay',
+    hostMatch: (h) => h === 'www.raiplay.it',
+    extractId: (url) => {
+      const v = url.pathname.match(/^\/video\/(.+)\.html/i)?.[1];
+      if (v) return `video:${v}`;
+      const d = url.pathname.match(/^\/dirette\/([a-zA-Z0-9_-]+)/i)?.[1];
+      return d ? `live:${d}` : null;
+    },
+    canonical: (url) => `https://www.raiplay.it${stripTrailingSlash(url.pathname)}`
+  },
+  // --- 🌎 中南美洲 (4 站) ---
+  {
+    id: 'globoplay',
+    hostMatch: (h) => h === 'globoplay.globo.com',
+    extractId: (url) => {
+      const v = url.pathname.match(/^\/v\/([0-9]+)/i)?.[1];
+      if (v) return `v:${v}`;
+      if (/^\/agora-na-tv/i.test(url.pathname)) return 'live:agora-na-tv';
+      return null;
+    },
+    canonical: (url) => `https://globoplay.globo.com${stripTrailingSlash(url.pathname)}/`
+  },
+  {
+    id: 'vix',
+    hostMatch: (h) => h === 'vix.com' || h.endsWith('.vix.com'),
+    extractId: (url) => {
+      const m = url.pathname.match(/\/(video|canales)\/([a-zA-Z0-9_-]+)/i);
+      return m ? `${m[1].toLowerCase()}:${m[2]}` : null;
+    },
+    canonical: (url) => `https://vix.com${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'mercadoplay',
+    hostMatch: (h) => /^play\.mercadoli(?:bre\.com(?:\.(?:mx|ar|co|cl))?|vre\.com\.br)$/.test(h),
+    extractId: (url) => url.pathname.match(/^\/(?:ver|assistir)\/([a-zA-Z0-9_-]+)/i)?.[1] || null,
+    canonical: (url, host) => `https://${host}${stripTrailingSlash(url.pathname)}`
+  },
+  {
+    id: 'clarovideo',
+    hostMatch: (h) => h === 'clarovideo.com' || h.endsWith('.clarovideo.com'),
+    extractId: (url) => url.pathname.match(/\/player\/([a-zA-Z0-9_\/-]+)/i)?.[1]?.replace(/\/+$/, '') || null,
+    canonical: (url) => `https://www.clarovideo.com${stripTrailingSlash(url.pathname)}`
+  }
+];
+
+function extractGlobalPlatformVideoId(url: URL): string | null {
+  const host = url.hostname.toLowerCase();
+  for (const rule of GLOBAL_PLATFORM_URL_RULES) {
+    if (rule.hostMatch(host)) {
+      const id = rule.extractId(url, host);
+      if (id) return `${rule.id}:${id}`;
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractGlobalPlatformCanonicalUrl(url: URL): string | null {
+  const host = url.hostname.toLowerCase();
+  for (const rule of GLOBAL_PLATFORM_URL_RULES) {
+    if (rule.hostMatch(host)) {
+      const id = rule.extractId(url, host);
+      if (!id) return null;
+      return rule.canonical ? rule.canonical(url, host, id) : buildCleanGenericUrl(url);
+    }
+  }
+  return null;
+}
+
 export function getVideoIdentifier(rawUrl?: string): string | null {
   if (!rawUrl) return null;
   try {
@@ -598,13 +1093,6 @@ export function getVideoIdentifier(rawUrl?: string): string | null {
       }
     }
 
-    if (url.hostname.includes('kktv.me')) {
-      const match = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)/);
-      if (match && match[1]) {
-        return `kktv:${match[1]}`;
-      }
-    }
-
     if (url.hostname.includes('crunchyroll.com')) {
       const match = url.pathname.match(/\/watch\/([a-zA-Z0-9]+)/);
       if (match && match[1]) {
@@ -675,6 +1163,11 @@ export function getVideoIdentifier(rawUrl?: string): string | null {
         const ep = url.searchParams.get('ep') || url.searchParams.get('episode');
         return ep ? `catchplay:${match[1]}?ep=${ep}` : `catchplay:${match[1]}`;
       }
+    }
+
+    const globalId = extractGlobalPlatformVideoId(url);
+    if (globalId) {
+      return globalId;
     }
 
     return buildCleanGenericUrl(url);
@@ -832,13 +1325,6 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
       }
     }
 
-    if (host.includes('kktv.me')) {
-      const match = url.pathname.match(/\/play\/([a-zA-Z0-9_-]+)/);
-      if (match && match[1]) {
-        return `https://www.kktv.me/play/${match[1]}`;
-      }
-    }
-
     if (host.includes('crunchyroll.com')) {
       const match = url.pathname.match(/\/watch\/([a-zA-Z0-9]+)/);
       if (match && match[1]) {
@@ -914,6 +1400,11 @@ export function getCanonicalVideoUrl(rawUrl?: string): string {
           ? `https://www.catchplay.com${regionPrefix}/${match[2].toLowerCase()}/${match[3]}?ep=${encodeURIComponent(ep)}`
           : `https://www.catchplay.com${regionPrefix}/${match[2].toLowerCase()}/${match[3]}`;
       }
+    }
+
+    const globalCanonical = extractGlobalPlatformCanonicalUrl(url);
+    if (globalCanonical) {
+      return globalCanonical;
     }
 
     return buildCleanGenericUrl(url);

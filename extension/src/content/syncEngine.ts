@@ -144,6 +144,10 @@ let hasReceivedInitialSync = false;
 let initSyncRetryTimer1: ReturnType<typeof setTimeout> | null = null;
 let initSyncRetryTimer2: ReturnType<typeof setTimeout> | null = null;
 let syncWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+// 規格 4.2.4：跨平台廣告保護 v2 狀態追蹤與廣告後自動回拉防抖
+let wasAdPlaying = false;
+let lastPostAdResyncAt = 0;
+let postAdHostPushTimer: ReturnType<typeof setTimeout> | null = null;
 let isShowingSecurityAlert = false;
 let lastAlertedSecurityUrl = '';
 let lastAlertedSecurityTime = 0;
@@ -353,6 +357,68 @@ function isCurrentPlatformAdPlaying(): boolean {
   if (!hasDom) return false;
   const adapter = resolvePlatformAdapter(window.location.hostname);
   return adapter?.isAdPlaying ? adapter.isAdPlaying() : false;
+}
+
+function clearPostAdHostPushTimer(): void {
+  if (postAdHostPushTimer) {
+    clearTimeout(postAdHostPushTimer);
+    postAdHostPushTimer = null;
+  }
+}
+
+/**
+ * 規格 4.2.4：監測廣告播放結束瞬間 (true -> false) 並執行自動重綁與即刻回拉/補推同步
+ */
+export function evaluateAdTransitionAndResync(triggerSource: string): void {
+  if (!hasDom) return;
+  const adNow = isCurrentPlatformAdPlaying();
+  if (adNow) {
+    wasAdPlaying = true;
+    clearPostAdHostPushTimer();
+    return;
+  }
+
+  if (!wasAdPlaying) return;
+  wasAdPlaying = false;
+
+  if (!roomState.isInRoom || !isCurrentActiveVideoTab()) return;
+
+  const freshVideo = findVideoElement();
+  if (freshVideo && freshVideo !== targetVideo) {
+    attachVideoListeners(freshVideo);
+  }
+
+  const now = Date.now();
+  if (now - lastPostAdResyncAt < 2000) return;
+  lastPostAdResyncAt = now;
+
+  if (!roomState.isHost) {
+    if (roomState.guestAwaitingApproval) return;
+    console.log(`[Syncine AdGuard] 廣告結束 (${triggerSource})，觀眾立即向房主拉取精確進度`);
+    hasReceivedInitialSync = false;
+    safeSendRuntimeMessage({ type: 'BG_REQUEST_INIT_SYNC' });
+    return;
+  }
+
+  clearPostAdHostPushTimer();
+  postAdHostPushTimer = setTimeout(() => {
+    postAdHostPushTimer = null;
+    if (!roomState.isInRoom || !roomState.isHost || !isCurrentActiveVideoTab()) return;
+    if (!targetVideo || isCurrentPlatformAdPlaying() || targetVideo.seeking || isUserSeeking) return;
+    console.log(`[Syncine AdGuard] 房主廣告結束 (${triggerSource})，主動補發權威心跳協助全房收斂`);
+    safeSendRuntimeMessage({
+      type: 'BG_SYNC_STATE',
+      data: {
+        action: 'HEARTBEAT',
+        currentTime: targetVideo.currentTime,
+        playbackRate: targetVideo.playbackRate,
+        paused: targetVideo.paused || hostStallActive,
+        timestamp: Date.now(),
+        videoUrl: getCurrentTabCanonicalUrl(),
+        seq: lastAppliedSeq
+      }
+    });
+  }, 400);
 }
 
 // ----------------------------------------------------
@@ -781,6 +847,7 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       return;
     }
     if (!targetVideo || !roomState.isInRoom || !isCurrentActiveVideoTab()) return;
+    if (isCurrentPlatformAdPlaying()) return;
     if (isSuppressedByPendingRemoteSeek(targetVideo, false)) return;
     lastSyncedTime = targetVideo.currentTime;
     const isPaused = wasPlayingBeforeSeek ? false : targetVideo.paused;
@@ -915,6 +982,8 @@ function attachVideoListeners(video: HTMLVideoElement): void {
       clearTimeout(bufferingTimer);
       bufferingTimer = null;
     }
+
+    evaluateAdTransitionAndResync('playing');
 
     if (hostStallActive) {
       hostStallActive = false;
@@ -1301,6 +1370,8 @@ function startSyncWatchdog(): void {
     }
     if (!isSiteActive) return;
 
+    evaluateAdTransitionAndResync('watchdog');
+
     if (isTopFrame && window.location.href !== lastObservedUrl) {
       lastObservedUrl = window.location.href;
       handleUrlOrVideoChange('Watchdog URL Change');
@@ -1383,6 +1454,9 @@ function deactivateContentScript(): void {
   lastAutoRedirectedUrl = '';
   hasReceivedInitialSync = false;
   clearInitSyncRetries();
+  wasAdPlaying = false;
+  lastPostAdResyncAt = 0;
+  clearPostAdHostPushTimer();
   if (postUrlChangeTimer) {
     clearTimeout(postUrlChangeTimer);
     postUrlChangeTimer = null;
@@ -1570,6 +1644,9 @@ export function bootstrapContentScript(): void {
         lastAutoRedirectedUrl = '';
         hasReceivedInitialSync = false;
         clearInitSyncRetries();
+        wasAdPlaying = false;
+        lastPostAdResyncAt = 0;
+        clearPostAdHostPushTimer();
         hostStallActive = false;
         resetAntiOscillationState();
         contentionDetector.reset();

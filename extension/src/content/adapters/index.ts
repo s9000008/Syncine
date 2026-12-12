@@ -1,5 +1,12 @@
-import { VideoPlatformAdapter } from './types';
-import { findGenericVideoElement, pickBestNonAdVideo, querySelectorAllDeep, querySelectorDeep } from './videoDomUtils';
+import { DeclarativeAdapterSpec, VideoPlatformAdapter } from './types';
+import {
+  detectVisibleAdPlaying,
+  findGenericVideoElement,
+  pickBestNonAdVideo,
+  querySelectorAllDeep,
+  querySelectorDeep
+} from './videoDomUtils';
+import { GLOBAL_ADAPTER_SPECS } from './globalAdapters';
 import {
   anime1Adapter,
   bahamutAdapter,
@@ -16,18 +23,6 @@ import {
   youtubeAdapter
 } from './richAdapters';
 
-interface DeclarativeAdapterSpec {
-  id: string;
-  hostnames: string[];
-  videoSelector: string;
-  useDeepShadowDom?: boolean;
-  playlistPathOrSearchCheck?: (loc: Location) => boolean;
-  playlistDomSelector: string;
-  playlistClickSelector: string;
-  playlistIgnoreSelector?: string;
-  playlistClickLabel: string;
-}
-
 function createSelectorAdapter(spec: DeclarativeAdapterSpec): VideoPlatformAdapter {
   return {
     id: spec.id,
@@ -38,6 +33,12 @@ function createSelectorAdapter(spec: DeclarativeAdapterSpec): VideoPlatformAdapt
         : (Array.from(document.querySelectorAll(spec.videoSelector)) as HTMLVideoElement[]);
       return pickBestNonAdVideo(nodes) || findGenericVideoElement();
     },
+    ...(spec.adContainerSelector || spec.adIndicatorSelector
+      ? {
+          isAdPlaying: () =>
+            detectVisibleAdPlaying(spec.adContainerSelector, spec.adIndicatorSelector, spec.videoSelector)
+        }
+      : {}),
     isPlaylistSupported: (loc) => {
       if (spec.playlistPathOrSearchCheck?.(loc)) return true;
       return Boolean(
@@ -93,6 +94,8 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     id: 'twitch',
     hostnames: ['twitch.tv'],
     videoSelector: 'div[data-a-target="video-player"] video, .video-player__container video',
+    adIndicatorSelector:
+      '[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"], [data-test-selector="ad-banner-default-text"]',
     playlistPathOrSearchCheck: (loc) => loc.search.includes('collection='),
     playlistDomSelector: '[data-a-target="player-next-video-button"], [data-a-target="collection-item"]',
     playlistClickSelector: '[data-a-target="player-next-video-button"], [data-a-target="collection-item"]',
@@ -111,23 +114,19 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     id: 'linetv',
     hostnames: ['linetv.tw'],
     videoSelector: '#line-player video, .player-container video, video.vjs-tech',
+    adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
+    adIndicatorSelector: '.vjs-ad-playing, [class*="adCountdown" i], [class*="ad-skip" i], [class*="ad-overlay" i]',
     playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/eps/'),
     playlistDomSelector: '.eps-item, .ep-btn, [data-testid="next-episode"], .episode_li, .eps_item',
     playlistClickSelector: '.eps-item, .ep-btn, [data-testid="next-episode"], .episode_li, .eps_item',
     playlistClickLabel: 'LINE TV Episode/Next Click'
   }),
   createSelectorAdapter({
-    id: 'kktv',
-    hostnames: ['kktv.me'],
-    videoSelector: '.kktv-player video, .bitmovinplayer-container video, #player video',
-    playlistDomSelector: '.play-series-item, .next-episode-btn, .series-item, [data-testid*="next-episode"]',
-    playlistClickSelector: '.play-series-item, .next-episode-btn, .series-item, [data-testid*="next-episode"]',
-    playlistClickLabel: 'KKTV Episode/Next Click'
-  }),
-  createSelectorAdapter({
     id: 'crunchyroll',
     hostnames: ['crunchyroll.com'],
     videoSelector: 'video#player0, #player0 video, .video-player video, #vilos video',
+    adContainerSelector: '.vilos-ad-overlay, [class*="ad-container" i]',
+    adIndicatorSelector: '.vilos-ad-overlay, [data-testid="ad-countdown"], [class*="ad-badge" i]',
     playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/watch/'),
     playlistDomSelector:
       '[data-t="next-episode-btn"], [data-testid*="next_episode" i], [data-testid*="next-episode" i], [aria-label*="Next Episode" i], [aria-label*="下一集"], .playable-card, [data-t="episode-card"], .next-episode-btn',
@@ -162,6 +161,8 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     id: 'iqiyi',
     hostnames: ['iq.com', 'iqiyi.com'],
     videoSelector: '#iqpvid video, video[id*="iqp"], .iqp-player video, iq-player video',
+    adContainerSelector: '.iqp-ad-box, [data-player-hook="ad"]',
+    adIndicatorSelector: '.iqp-ad-box, .ad-skip-btn, .skippable-after, [data-player-hook="ad"], [class*="ad-countdown" i]',
     playlistDomSelector: '.album-item, .episode-item, .iqp-btn-next, [data-player-hook="next-btn"]',
     playlistClickSelector: '.album-item, .episode-item, .iqp-btn-next, [data-player-hook="next-btn"]',
     playlistClickLabel: 'iQIYI Episode/Next Click'
@@ -194,7 +195,8 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     playlistClickSelector:
       '.episode-item, .next-episode, [class*="episode" i], [aria-label*="Next" i], [aria-label*="下一集"]',
     playlistClickLabel: 'CATCHPLAY+ Episode/Next Click'
-  })
+  }),
+  ...GLOBAL_ADAPTER_SPECS.map(createSelectorAdapter)
 ];
 
 /**

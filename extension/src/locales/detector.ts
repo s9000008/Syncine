@@ -7,6 +7,7 @@ import { SupportedLanguage } from './schema';
  * 2. navigator.language
  * 規則：
  * - 包含 ja -> ja-JP (日本語)
+ * - 包含 ko -> ko-KR (한국어)
  * - 包含 tw, hk, mo, hant -> zh-TW (繁體中文)
  * - 包含 zh (cn, sg, hans) -> zh-CN (简体中文)
  * - 其他/英文 -> en-US (English)
@@ -34,7 +35,12 @@ export function detectBrowserLanguage(): SupportedLanguage {
     return 'ja-JP';
   }
 
-  // 2. 中文體系區分繁中與簡中
+  // 2. 韓語識別
+  if (lower.startsWith('ko')) {
+    return 'ko-KR';
+  }
+
+  // 3. 中文體系區分繁中與簡中
   if (lower.startsWith('zh')) {
     if (
       lower.includes('tw') ||
@@ -47,6 +53,6 @@ export function detectBrowserLanguage(): SupportedLanguage {
     return 'zh-CN';
   }
 
-  // 3. 其他語系預設英文
+  // 4. 其他語系預設英文
   return 'en-US';
 }

@@ -338,5 +338,26 @@ export const FREE_PLATFORMS_CATALOG = [
       });
     },
     episodeNav: null
+  },
+  {
+    id: 'dailymotion',
+    name: 'Dailymotion',
+    supportTier: 'BETA',
+    accessType: 'FREE',
+    hostMatchPattern: /dailymotion\.com/i,
+    urls: [
+      'https://www.dailymotion.com/video/x84sh87',
+      'https://www.dailymotion.com/video/x7tgad0'
+    ],
+    prePlayHook: async (page) => {
+      await page.evaluate(() => {
+        const acceptBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          /accept|agree|同意|接受/i.test(b.textContent || '') && b.offsetParent !== null
+        );
+        if (acceptBtn) acceptBtn.click();
+      });
+    },
+    detectBlockHook: detectCommonBotOrGeoBlock,
+    episodeNav: null
   }
 ];

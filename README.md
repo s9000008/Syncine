@@ -12,17 +12,28 @@
 
 ## 🌟 專案特色
 
-* 🎬 **跨平台支援與分級解耦架構**：透過 `shared/platforms.ts` 單一真理來源管理 18 大合法串流平台之「權限預授權與支援分級」：
+* 🎬 **全球 9 大區域 65 正版串流平台支援與零擴權按需授權架構**：透過 `shared/platforms.ts` 單一真理來源管理全球主流正版 PC 串流平台，兼顧既有線上用戶 100% 靜默無痛更新：
   * **✅ 正式驗證支援 (7 大主力平台)**：免費平台（**YouTube**、**Bilibili**、**Niconico**、**Vimeo**、**Twitch**）與付費／訂閱平台（**Netflix**、**巴哈姆特動畫瘋**）。
-  * **🧪 實驗性支援 Beta (11 大平台)**：**Disney+**、**Prime Video**、**MyVideo**、**LINE TV**、**KKTV**、**Crunchyroll**、**遠傳 friDay 影音**、**Max (HBO)**、**愛奇藝 (iQIYI)**、**Apple TV+**、**CATCHPLAY+**（已開放連線並於 UI 標註 `Beta`，歡迎回報相容性回饋）。
+  * **🧪 靜態預授權 Beta (16 站)**：**Disney+**、**Prime Video**、**Max (HBO)**、**Apple TV+**、**Crunchyroll**、**LINE TV**、**MyVideo**、**遠傳 friDay 影音**、**愛奇藝 iQIYI**、**CATCHPLAY+**、**LiTV**、**Bilibili 國際版**、**Dailymotion**、**WeTV**、**Peacock**、**Paramount+**（已移除停運／退場之 KKTV、HBO GO Asia 與獨立版 Hulu）。
+  * **🌍 全球 9 區按需授權 Beta (42 站，`optional_host_permissions`)**：
+    - **全球跨區**：Kick、Tubi、Pluto TV、Rakuten Viki、MUBI
+    - **大中華**：優酷 Youku、騰訊視頻、芒果TV
+    - **日本**：ABEMA、TVer、U-NEXT、dアニメストア
+    - **韓國**：CHZZK (치지직)、SOOP、TVING、Wavve、Coupang Play
+    - **東南亞**：Viu、Vidio、meWATCH、TrueID、iWantTFC
+    - **印度／南亞**：JioHotstar、SonyLIV、ZEE5
+    - **澳洲／紐西蘭**：Stan、BINGE、ABC iview、SBS On Demand、TVNZ+
+    - **歐洲**：BBC iPlayer、ITVX、Channel 4、ARTE、Canal+、Joyn、RTVE Play、RaiPlay
+    - **中南美洲**：Globoplay、ViX、Mercado Play、Claro video
+  * **🛡️ 跨平台廣告保護 v2**：廣告播放期間自動隔離 Play/Pause/Seek/Heartbeat（防止跳過廣告誤傳 `0:00`），並於廣告結束進入正片瞬間自動重拉／補推同步進度。
   * 非官方或高風險站台（如 Anime1.me）已移出正式授權，僅置於進階測試彩蛋通用清單。
 * ⚡ **5 秒時間容差與單程延遲補償**：被動心跳控制在 5 秒差值內不強制跳轉進度（避免抖動卡頓），大於 5 秒強制定位；主動操作 (`PLAY` / `PAUSE` / `SEEK`) 無視容差強制秒級同步。
 * 🌐 **三大彈性連線架構**：
   1. **⚡ 純端對端直連 (WebRTC P2P Direct)**：免自架伺服器！採用統一 6 碼邀請碼 (`P2P:XXXXXX`) 搭配 Google / Cloudflare 公共 STUN 穿透 NAT，支援多人申請與房主即時審核清單（一鍵允許/拒絕），透過加密星狀拓撲 `RTCDataChannel` 低延遲直連同步。
   2. **🏢 預設中繼連線 (Official Relay)**：連線至官方雲端中繼伺服器 (`https://syncine.fly.dev`)，穿透嚴格企業防火牆，開箱即用免設定。
   3. **🌐 自行輸入 IP (Self-Hosted IP)**：支援房主自架主機 / NAS / 私有雲，透過複合分享碼 (`IP:RoomID|Base64(URL)`) 實現觀眾無感自動對接。
-* 🌍 **全方位多語系支援 (i18n)**：
-  * 支援 **繁體中文 (台灣)**、**English (US)**、**日本語**、**简体中文** 四國語言即時切換。
+* 🌍 **全方位五國語系支援 (i18n)**：
+  * 支援 **繁體中文 (台灣)**、**English (US)**、**日本語**、**简体中文**、**한국어 (韓文)** 五國語言即時切換。
   * **智慧預設**：自動識別瀏覽器語系 (`chrome.i18n.getUILanguage()` / `navigator.language`) 進行預設載入。
   * **前後端解耦轉譯**：核心錯誤與狀態全面標準化為 `ReturnCode`，由前端字典即時轉譯為當地語系。
   * **原生商店與擴充清單整合**：採用 Chrome MV3 `_locales` 機制，擴充套件管理介面與商店依瀏覽器語系自動本地化。
@@ -43,7 +54,7 @@ Syncine/
 ├── AGENTS.md                       # 專案頂層 Multi-Agent 協作指引
 ├── GEMINI.md                       # 專案核心規範與開發守則
 ├── PRIVACY_POLICY.md               # Chrome Web Store 雙語隱私權政策
-├── Syncine_System_Specification.md # 系統完整開發規格書 (v2.13.0)
+├── Syncine_System_Specification.md # 系統完整開發規格書 (v2.14.0)
 ├── .env.example                    # 專案環境變數範例檔
 ├── README.md                       # 專案完整說明文件
 │
@@ -58,12 +69,12 @@ Syncine/
 │   └── package.json
 │
 └── extension/                      # 前端 Chrome 擴充套件 (React 18 + Vite + Tailwind CSS)
-    ├── public/_locales/            # Chrome MV3 四語系商店與擴充清單本地化字典
+    ├── public/_locales/            # Chrome MV3 五語系商店與擴充清單本地化字典 (zh_TW / en / ja / zh_CN / ko)
     ├── src/
-    │   ├── background/             # Service Worker (Socket 連線、Offscreen 調度、白名單過濾、保活)
+    │   ├── background/             # Service Worker (Socket 連線、Offscreen 調度、動態按需授權、白名單過濾、保活)
     │   ├── components/             # 共用 UI 元件 (LanguageSelector 多語系切換器)
-    │   ├── content/                # Content Script (18 平台播放器適配器、選集連播與 Netflix MAIN Bridge)
-    │   ├── locales/                # 四語系前端字典 (zh-TW / en-US / ja-JP / zh-CN) 與 ReturnCode 轉譯器
+    │   ├── content/                # Content Script (65 平台播放器適配器、廣告保護 v2、選集連播與 MAIN Bridge)
+    │   ├── locales/                # 五語系前端字典 (zh-TW / en-US / ja-JP / zh-CN / ko-KR) 與 ReturnCode 轉譯器
     │   ├── offscreen/              # Offscreen Document (PeerJS WebRTC 星狀拓撲與審核佇列引擎)
     │   ├── popup/                  # React + Tailwind CSS 房主/觀眾控制面板
     │   ├── types/                  # 前端通訊協定型別與跨平台網址標準化工具
@@ -238,20 +249,18 @@ jobs:
 
 ---
 
-## 🔮 功能里程碑與未來規劃 (Roadmap)
+## 🔮 功能里程碑與未來規劃 (Roadmap: v2.14.0 → v3.0.0)
 
 ### 已完成里程碑 (Completed Milestones)
-* [x] **18 大正版串流平台與選集連播同步**：支援 YouTube、Netflix、Bilibili、Niconico、CATCHPLAY+、Vimeo、巴哈姆特動畫瘋、Twitch、Disney+、Prime Video、MyVideo、LINE TV、KKTV、Crunchyroll、friDay 影音、Max、愛奇藝與 Apple TV+（`Anime1.me` 轉為非正式彩蛋清單隔離）。
-* [x] **共用通訊協定與平台適配器模組化 (`shared/` & Adapters)**：前後端共用唯一 `platforms.ts`、`protocol.ts`、`sanitize.ts` 與 `validateSyncData`，Content/Background/Popup 全面拆解為單一職責模組。
-* [x] **權限預授權與支援名單解耦架構**：中央平台登錄表控管啟用狀態，候選網域零執行期開銷。
+* [x] **M0 (`v2.13.0`) — 傳輸解耦與實網 E2E 基礎**：完成 `IRoomTransport` + `RoomCoordinator` 解耦、P2P 韌性加固、Bilibili 換集補強、5 站真實瀏覽器 E2E 驗證套件與零擴權更新。
+* [x] **M1 (`v2.14.0`) — 全球 65 站終極平台總表 × 韓文在地化 × 廣告保護 v2**：移除已停運／退場平台（KKTV、HBO GO Asia、獨立版 Hulu），啟用 6 預授權平台並以 `optional_host_permissions` 零擴權架構覆蓋全球 9 大區域 42 站（含優酷與日韓／東南亞／印度／紐澳／歐洲／中南美），新增 🇰🇷 韓文 (`ko-KR`) 五語系支援與廣告結束自動回拉狀態機。
 * [x] **突發斷線恢復與防劫持機制**：本機持久化工作階段搭配伺服器 60 秒保留寬限期與 `resumeToken` 密碼學憑證校驗。
 * [x] **P2P 脫敏診斷與一鍵問題回報**：自動遮蔽 IP 與識別碼，一鍵生成 GitHub Issue 診斷報告。
-* [x] **四國語系介面支援 (i18n)**：控制面板與商店支援繁中、英文、日文、簡中即時切換。
 
-### 長期主要功能 (Long-Term Roadmap)
-* [ ] **逐步開放 8 大預授權串流平台專屬適配器**：針對已完成權限預佈署之候選串流平台（LiTV、WeTV 等）逐步實裝客製化播放器適配器。
-* [ ] **本地影片檔案 P2P 串流播放**：房主選取本機 `.mp4` 影片，透過 WebRTC DataChannel 分塊傳輸與 MSE 技術點對點同步觀影。
-* [ ] **平滑倍速微調追趕與 P2P 自動中繼降級**：1.5s～5s 誤差以倍速平滑對齊，P2P 握手全面失敗時一鍵無縫切換至官方中繼房間。
+### v3.0.0 大版本演進路線圖 (`feature/v3.0.0-experimental` → `main v3.0.0 GA`)
+* [ ] **M2 (`v3.0.0-alpha`) — 合併整合與規格對齊**：將 `v2.14.0` 併入 `feature/v3.0.0-experimental` 驗證分支，補齊 `ko-KR` 之 v3 主題／Side Panel／本地放映室翻譯與第 14 章 MSE 協議對齊。
+* [ ] **M3 (`v3.0.0-beta`) — 雙模式 P2P 本地放映室實戰壓測**：驗證模式 1 畫面串流（動態碼率 / 解析度）、模式 2A 純 JS `mp4box` 零重編碼 MSE 滑動緩衝視窗（25s/15s 流控＋30s 回收＋關鍵幀隨機 Seek）、模式 2B OPFS 全量直傳與 `.srt`/`.vtt`/`.ass` 向量外掛字幕於多人實戰之穩定性與資安稽核。
+* [ ] **M4 (`v3.0.0` GA) — 正式大版本發布**：整合 Chrome Side Panel 右側常駐面板、系統跟隨 5 色系多主題系統與雙模式 P2P 本地放映室，以零停用警告（`"sidePanel"` ＋ `"optional_host_permissions"`）正式發布至 Chrome Web Store。
 
 ---
 

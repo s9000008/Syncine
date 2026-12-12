@@ -127,7 +127,7 @@ async function runHeadlessUserPersonaTests() {
     assert(
       supportedPanelInfo.visible &&
         supportedPanelInfo.verifiedCount === 7 &&
-        supportedPanelInfo.betaCount === 11 &&
+        supportedPanelInfo.betaCount === 58 &&
         supportedPanelInfo.verifiedText.includes('YouTube') &&
         supportedPanelInfo.verifiedText.includes('Bilibili') &&
         supportedPanelInfo.verifiedText.includes('Niconico') &&
@@ -136,9 +136,28 @@ async function runHeadlessUserPersonaTests() {
         supportedPanelInfo.verifiedText.includes('Netflix') &&
         supportedPanelInfo.verifiedText.includes('巴哈姆特動畫瘋') &&
         supportedPanelInfo.betaText.includes('Disney+') &&
-        supportedPanelInfo.betaText.includes('CATCHPLAY+'),
-      '[Popup UX E2E] 點擊「支援清單」成功展開分級面板：正式驗證 (7) 與實驗性 Beta (11) 分類完全正確'
+        supportedPanelInfo.betaText.includes('CATCHPLAY+') &&
+        supportedPanelInfo.betaText.includes('CHZZK'),
+      '[Popup UX E2E] 點擊「支援清單」成功展開分級面板：正式驗證 (7) 與實驗性 Beta (58) 全球 65 站分類完全正確'
     );
+
+    // 驗證區域篩選膠囊（點擊韓國區域篩選應僅顯示 5 個韓國平台）與韓文 (ko-KR) 語系即時切換
+    await popupPageA.click('[data-region-filter="KOREA"]');
+    await new Promise((r) => setTimeout(r, 120));
+    const krFilterCount = await popupPageA.evaluate(
+      () => document.querySelectorAll('[data-testid="beta-platforms-group"] [data-platform-tier="BETA"]').length
+    );
+    assert(krFilterCount === 5, `[Popup UX E2E] 點擊韓國區域篩選膠囊正確顯示 5 個韓國平台 (actual=${krFilterCount})`);
+
+    await popupPageA.select('select', 'ko-KR');
+    await new Promise((r) => setTimeout(r, 120));
+    const koRendered = await popupPageA.evaluate(() => document.body.innerText);
+    assert(
+      koRendered.includes('방 만들기') && koRendered.includes('지원 목록'),
+      '[Popup UX E2E] 語系切換器切換至 한국어 (ko-KR) 後介面完整渲染韓文文案'
+    );
+    await popupPageA.select('select', 'zh-TW');
+    await new Promise((r) => setTimeout(r, 120));
 
     // 驗證點擊支援清單底部「回報此網站支援／適配問題」自動開啟分類回報彈窗並預選 PLATFORM_COMPAT
     await popupPageA.click('[data-testid="report-site-compat-btn"]');
@@ -203,7 +222,7 @@ async function runHeadlessUserPersonaTests() {
     await new Promise((r) => setTimeout(r, 100));
 
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => /^v\d+\.\d+\.\d+/.test((s.innerText || '').trim()));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -308,7 +327,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => /^v\d+\.\d+\.\d+/.test((s.innerText || '').trim()));
       if (verSpan) {
         verSpan.click();
         verSpan.click();

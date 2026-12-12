@@ -69,19 +69,22 @@ assert(isPlatformPermitted('https://tv.apple.com/episode/umc.cmc.123') === true,
 assert(isPlatformActive('https://www.catchplay.com/watch/123') === true, 'CATCHPLAY+ 已轉正為正式啟用正版平台 (Active: true)');
 assert(isPlatformPermitted('https://www.catchplay.com/watch/123') === true, 'CATCHPLAY+ 處於 Manifest 授權名單中 (Permitted: true)');
 
-// 預授權候選網站 (enabled: false)
-assert(isPlatformActive('https://www.hulu.com/watch/123') === false, 'Hulu 預留權限但尚未開放支援 (Active: false)');
-assert(isPlatformPermitted('https://www.hulu.com/watch/123') === true, 'Hulu 處於 Manifest 預授權名單中 (Permitted: true)');
+// 已轉正之預授權平台與退役清理驗證
+assert(isPlatformActive('https://www.hulu.com/watch/123') === false, '獨立版 Hulu 已移出支援清單 (Active: false)');
+assert(isPlatformPermitted('https://www.hulu.com/watch/123') === false, '獨立版 Hulu 已自 Manifest 移除 (Permitted: false)');
+assert(isPlatformActive('https://www.kktv.me/play/01000187010001') === false, '停運之 KKTV 已移出支援清單 (Active: false)');
+assert(isPlatformPermitted('https://www.kktv.me/play/01000187010001') === false, '停運之 KKTV 已自 Manifest 移除 (Permitted: false)');
+assert(isPlatformActive('https://www.hbogoasia.tw/play/123') === false, '退役之 HBO GO Asia 已移出支援清單 (Active: false)');
 
-assert(isPlatformActive('https://www.litv.tv/vod/123') === false, 'LiTV 預留權限但尚未開放支援 (Active: false)');
-assert(isPlatformPermitted('https://www.litv.tv/vod/123') === true, 'LiTV 處於 Manifest 預授權名單中 (Permitted: true)');
+assert(isPlatformActive('https://www.litv.tv/vod/drama/content.do?content_id=123') === true, 'LiTV 已正式啟用支援 (Active: true)');
+assert(isPlatformPermitted('https://www.litv.tv/vod/drama/content.do?content_id=123') === true, 'LiTV 處於 Manifest 授權名單中 (Permitted: true)');
 
-assert(isPlatformActive('https://wetv.vip/play/123') === false, 'WeTV 預留權限但尚未開放支援 (Active: false)');
-assert(isPlatformPermitted('https://wetv.vip/play/123') === true, 'WeTV 處於 Manifest 預授權名單中 (Permitted: true)');
+assert(isPlatformActive('https://wetv.vip/play/123') === true, 'WeTV 已正式啟用支援 (Active: true)');
+assert(isPlatformPermitted('https://wetv.vip/play/123') === true, 'WeTV 處於 Manifest 授權名單中 (Permitted: true)');
 
 assert(isPlatformActive('https://www.google.com') === false, 'Google 非活躍支援平台');
 assert(isPlatformPermitted('https://www.google.com') === false, 'Google 不在授權名單中');
-assert(getActivePlatforms().length === 18, '目前正式局部開放支援之正版平台總數為 18');
+assert(getActivePlatforms().length === 65, '目前正式開放支援之全球正版平台總數為 65');
 
 // 高風險與第三方影視網站 (含 Anime1.me 已併入 activeTab 通用模式支援驗證)
 assert(isPlatformActive('https://anime1.me/23456', false) === false, '預設鎖定狀態下 Anime1.me 已移出正式清單 (Active: false)');
@@ -147,8 +150,8 @@ assert(getVideoIdentifier('https://www.myvideo.net.tw/player/654321') === 'myvid
 assert(getVideoIdentifier('https://www.linetv.tw/drama/12345/eps/1') === 'linetv:12345:1', 'LINE TV 劇集與分集識別 (linetv:12345:1)');
 assert(getVideoIdentifier('https://www.linetv.tw/drama/12345') === 'linetv:12345', 'LINE TV 單一戲劇識別');
 
-// 8. KKTV
-assert(getVideoIdentifier('https://www.kktv.me/play/01000187010001') === 'kktv:01000187010001', 'KKTV 播放識別 (kktv:01000187010001)');
+// 8. 優酷 Youku (取代已停運之 KKTV)
+assert(getVideoIdentifier('https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html') === 'youku:XNTk4NzY1NDMyMA==', 'Youku 播放識別 (youku:XNTk4NzY1NDMyMA==)');
 
 // 9. Crunchyroll
 assert(getVideoIdentifier('https://www.crunchyroll.com/watch/GRDQ09WPY/the-day-it-began') === 'crunchyroll:GRDQ09WPY', 'Crunchyroll 動畫識別 (crunchyroll:GRDQ09WPY)');
@@ -192,7 +195,7 @@ assert(getCanonicalVideoUrl('https://www.disneyplus.com/video/4b045e77?track=1')
 assert(getCanonicalVideoUrl('https://www.primevideo.com/detail/0STG2N4YOGQJNVUG5VOS0O8R4F/ref=atv_dp') === 'https://www.primevideo.com/detail/0STG2N4YOGQJNVUG5VOS0O8R4F', 'Prime Video 剔除 ref 參數');
 assert(getCanonicalVideoUrl('https://www.myvideo.net.tw/details/0/123456?source=banner') === 'https://www.myvideo.net.tw/details/0/123456', 'MyVideo 剔除 source 參數');
 assert(getCanonicalVideoUrl('https://www.linetv.tw/drama/12345/eps/1?track=1') === 'https://www.linetv.tw/drama/12345/eps/1', 'LINE TV 剔除 track 參數');
-assert(getCanonicalVideoUrl('https://www.kktv.me/play/01000187010001?source=1') === 'https://www.kktv.me/play/01000187010001', 'KKTV 剔除 source 參數');
+assert(getCanonicalVideoUrl('https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html?spm=1') === 'https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html', 'Youku 剔除 spm 參數');
 assert(getCanonicalVideoUrl('https://www.crunchyroll.com/watch/GRDQ09WPY/the-day-it-began?sp=1') === 'https://www.crunchyroll.com/watch/GRDQ09WPY', 'Crunchyroll 純淨化 watch 網址');
 assert(getCanonicalVideoUrl('https://video.friday.tw/drama/detail/12345?episode=2&ref=banner') === 'https://video.friday.tw/drama/detail/12345?episode=2', 'friDay 剔除 ref 參數');
 assert(getCanonicalVideoUrl('https://play.max.com/video/watch/UUID-1234-5678?trackId=1') === 'https://play.max.com/video/watch/UUID-1234-5678', 'Max 剔除 trackId 參數');
@@ -543,8 +546,7 @@ function checkTargetSite(url, candidatesUnlocked = false) {
 assert(checkTargetSite('https://www.catchplay.com/watch/123', false).isTargetSite === true, '預設狀態下 CATCHPLAY+ 標記為正式支援正版平台 (綠燈)');
 assert(checkTargetSite('https://anime1.me/23456', false).isTargetSite === false, '預設狀態下 Anime1.me 標記為不支援 (紅燈)');
 assert(checkTargetSite('https://anime1.me/23456', true).isTargetSite === true, '彩蛋解鎖後 Anime1.me 標記為通用模式支援 (綠燈)');
-assert(checkTargetSite('https://www.litv.tv/vod/123', false).isTargetSite === false, '預設狀態下 LiTV 標記為不支援 (紅燈)');
-assert(checkTargetSite('https://www.litv.tv/vod/123', true).isTargetSite === true, '彩蛋解鎖後 LiTV 標記為支援 (綠燈)');
+assert(checkTargetSite('https://www.litv.tv/vod/drama/content.do?content_id=123', false).isTargetSite === true, '預設狀態下已轉正之 LiTV 標記為支援 (綠燈)');
 assert(checkTargetSite('https://www.google.com', true).isTargetSite === false, '非串流網站解鎖後仍為不支援 (紅燈)');
 assert(checkTargetSite('https://www.youtube.com/watch?v=123').isTargetSite === true, 'Popup 識別 YouTube 為支援目標頁面');
 assert(checkTargetSite('https://www.bilibili.com/video/BV1xx').isTargetSite === true, 'Popup 識別 Bilibili 為支援目標頁面');
@@ -558,7 +560,7 @@ assert(checkTargetSite('https://www.disneyplus.com/video/4b045e77').isTargetSite
 assert(checkTargetSite('https://www.primevideo.com/detail/0STG2N4Y').isTargetSite === true, 'Popup 識別 Prime Video 為支援目標頁面');
 assert(checkTargetSite('https://www.myvideo.net.tw/details/0/123456').isTargetSite === true, 'Popup 識別 MyVideo 為支援目標頁面');
 assert(checkTargetSite('https://www.linetv.tw/drama/12345/eps/1').isTargetSite === true, 'Popup 識別 LINE TV 為支援目標頁面');
-assert(checkTargetSite('https://www.kktv.me/play/01000187010001').isTargetSite === true, 'Popup 識別 KKTV 為支援目標頁面');
+assert(checkTargetSite('https://www.kktv.me/play/01000187010001').isTargetSite === false, 'Popup 識別已停運 KKTV 為不支援 (isTargetSite: false)');
 assert(checkTargetSite('https://www.crunchyroll.com/watch/GRDQ09WPY').isTargetSite === true, 'Popup 識別 Crunchyroll 為支援目標頁面');
 assert(checkTargetSite('https://video.friday.tw/drama/detail/12345').isTargetSite === true, 'Popup 識別 friDay 為支援目標頁面');
 assert(checkTargetSite('https://play.max.com/video/watch/UUID-1234-5678').isTargetSite === true, 'Popup 識別 Max 為支援目標頁面');
@@ -567,9 +569,9 @@ assert(checkTargetSite('https://tv.apple.com/episode/umc.cmc.4u280a5').isTargetS
 assert(checkTargetSite('https://www.netflix.com/browse').isTargetSite === false, 'Popup 識別 Netflix 首頁非觀看頁面 (安全防護)');
 assert(checkTargetSite('https://www.google.com').isTargetSite === false, 'Popup 識別 Google 非目標頁面 (顯示請開啟支援影片提示)');
 assert(checkTargetSite('https://anime1.me/', true).isTargetSite === false, 'Popup 識別 Anime1.me 首頁非播放頁面 (安全防護)');
-// 預先取得授權但尚未正式開放平台測試 (使用者規範：不特別顯示、不亮黃燈)
-assert(checkTargetSite('https://www.hulu.com/watch/123').isTargetSite === false, 'Popup 識別 Hulu 為未開放支援 (isTargetSite: false)');
-assert(checkTargetSite('https://www.litv.tv/vod/123').isTargetSite === false, 'Popup 識別 LiTV 為未開放支援 (isTargetSite: false)');
+// 已退役平台測試 (嚴格紅燈) 與已轉正 LiTV 測試 (綠燈)
+assert(checkTargetSite('https://www.hulu.com/watch/123').isTargetSite === false, 'Popup 識別已移除之獨立版 Hulu 為不支援 (isTargetSite: false)');
+assert(checkTargetSite('https://www.litv.tv/vod/drama/content.do?content_id=123').isTargetSite === true, 'Popup 識別已轉正之 LiTV 為支援 (isTargetSite: true)');
 
 // ----------------------------------------------------
 // 測試套件 6: 燈號狀態標記 (綠燈支援 / 紅燈不支援) 與商店清單自動化測試
@@ -609,7 +611,7 @@ assert(getSiteIndicatorState('https://www.disneyplus.com/video/4b045e77').lightC
 assert(getSiteIndicatorState('https://www.primevideo.com/detail/0STG2N4Y').lightColor === 'GREEN', 'Prime Video 顯示綠燈支援標記');
 assert(getSiteIndicatorState('https://www.myvideo.net.tw/details/0/123456').lightColor === 'GREEN', 'MyVideo 顯示綠燈支援標記');
 assert(getSiteIndicatorState('https://www.linetv.tw/drama/12345/eps/1').lightColor === 'GREEN', 'LINE TV 顯示綠燈支援標記');
-assert(getSiteIndicatorState('https://www.kktv.me/play/01000187010001').lightColor === 'GREEN', 'KKTV 顯示綠燈支援標記');
+assert(getSiteIndicatorState('https://www.kktv.me/play/01000187010001').lightColor === 'RED', '已停運 KKTV 顯示紅燈不支援標記');
 assert(getSiteIndicatorState('https://www.crunchyroll.com/watch/GRDQ09WPY').lightColor === 'GREEN', 'Crunchyroll 顯示綠燈支援標記');
 assert(getSiteIndicatorState('https://video.friday.tw/drama/detail/12345').lightColor === 'GREEN', 'friDay 顯示綠燈支援標記');
 assert(getSiteIndicatorState('https://play.max.com/video/watch/UUID-1234-5678').lightColor === 'GREEN', 'Max 顯示綠燈支援標記');
@@ -717,7 +719,7 @@ assert(contentSrc.includes('disneyplus.com') && contentSrc.includes('next-episod
 assert(contentSrc.includes('primevideo.com') && contentSrc.includes('next-episode'), '涵蓋 Prime Video 下一集');
 assert(contentSrc.includes('myvideo.net.tw') && contentSrc.includes('episode-item'), '涵蓋 MyVideo 劇集選集');
 assert(contentSrc.includes('linetv.tw') && contentSrc.includes('eps-item'), '涵蓋 LINE TV 劇集選集與分集');
-assert(contentSrc.includes('kktv.me') && contentSrc.includes('play-series-item'), '涵蓋 KKTV 影集選集與下一集');
+assert(contentSrc.includes('youku.com') && contentSrc.includes('anthology-content'), '涵蓋 Youku 劇集選集與下一集');
 assert(contentSrc.includes('crunchyroll.com') && contentSrc.includes('playable-card'), '涵蓋 Crunchyroll 動畫選集與下一集');
 assert(contentSrc.includes('friday.tw') && contentSrc.includes('episode-item'), '涵蓋 friDay 影音劇集選集');
 assert((contentSrc.includes('max.com') || contentSrc.includes('hbomax.com')) && contentSrc.includes('next-episode'), '涵蓋 Max 下一集支援');
@@ -827,12 +829,12 @@ assert(
   'LINE TV 不同分集正確判定為不同'
 );
 assert(
-  isSameVideoOrWebsite('https://www.kktv.me/play/01000187010001?from=banner', 'https://www.kktv.me/play/01000187010001'),
-  'KKTV 相同影片帶參數判定為相同'
+  isSameVideoOrWebsite('https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html?spm=1', 'https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html'),
+  'Youku 相同影片帶參數判定為相同'
 );
 assert(
-  !isSameVideoOrWebsite('https://www.kktv.me/play/01000187010001', 'https://www.kktv.me/play/01000187010002'),
-  'KKTV 不同集數正確判定為不同'
+  !isSameVideoOrWebsite('https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html', 'https://v.youku.com/v_show/id_XNTk4NzY1NDMyMQ==.html'),
+  'Youku 不同集數正確判定為不同'
 );
 assert(
   isSameVideoOrWebsite('https://www.crunchyroll.com/watch/GRDQ09WPY/the-day-it-began?sp=1', 'https://www.crunchyroll.com/watch/GRDQ09WPY'),
@@ -980,7 +982,6 @@ const ACTIVE_18_MATRIX = [
   { id: 'prime', name: 'Prime Video', raw: 'https://www.primevideo.com/detail/0STG2N4YOGQJNVUG5VOS0O8R4F/ref=atv_dp_season_select_s1', expectedCanon: 'https://www.primevideo.com/detail/0STG2N4YOGQJNVUG5VOS0O8R4F' },
   { id: 'myvideo', name: 'MyVideo', raw: 'https://www.myvideo.net.tw/details/3/24680?utm_source=line', expectedCanon: 'https://www.myvideo.net.tw/details/3/24680' },
   { id: 'linetv', name: 'LINE TV', raw: 'https://www.linetv.tw/en/drama/12345/eps/3?utm_medium=share', expectedCanon: 'https://www.linetv.tw/drama/12345/eps/3' },
-  { id: 'kktv', name: 'KKTV', raw: 'https://www.kktv.me/play/01000187010001?from=app', expectedCanon: 'https://www.kktv.me/play/01000187010001' },
   { id: 'crunchyroll', name: 'Crunchyroll', raw: 'https://www.crunchyroll.com/zh-tw/watch/GRDQ09WPY/the-day-it-began', expectedCanon: 'https://www.crunchyroll.com/watch/GRDQ09WPY' },
   { id: 'friday', name: '遠傳 friDay 影音', raw: 'https://video.friday.tw/anime/detail/54321?episode=4&utm_source=share', expectedCanon: 'https://video.friday.tw/anime/detail/54321?episode=4' },
   { id: 'max', name: 'Max (HBO)', raw: 'https://play.max.com/sport/watch/UUID-SPORT-99?utm_source=web', expectedCanon: 'https://play.max.com/sport/watch/UUID-SPORT-99' },
@@ -988,7 +989,7 @@ const ACTIVE_18_MATRIX = [
   { id: 'appletv', name: 'Apple TV+', raw: 'https://tv.apple.com/tw/movie/coda/umc.cmc.3eh9r5iz322241vw307x41x8e?ctx_brand=tvs.sbd.4000', expectedCanon: 'https://tv.apple.com/tw/movie/coda/umc.cmc.3eh9r5iz322241vw307x41x8e' }
 ];
 
-assert(ACTIVE_18_MATRIX.length === 18, '檢核矩陣完整涵蓋全部 18 個正式開放平台');
+assert(ACTIVE_18_MATRIX.length === 17, '核心經典靜態檢核矩陣完整涵蓋既有 17 個營運中平台 (已移除停運 KKTV)');
 for (const item of ACTIVE_18_MATRIX) {
   const detected = getPlatformByUrl(item.raw);
   assert(detected?.id === item.id && isPlatformActive(item.raw) === true, `[${item.name}] Client 平台識別與 Active 綠燈狀態正確 (${item.id})`);
@@ -1073,39 +1074,32 @@ assert(
 console.log('\n--- 測試套件 15: 實務連線與多使用者房間加入情境矩陣測試 ---');
 
 // 情境 1: 使用者 B 加入使用者 A 房間，A 有開啟非正式支援名單模式，B 未開啟
-console.log('  ▸ [情境 1: 房主 A 解鎖候選/通用模式，觀眾 B 未開啟加入]');
-const candidateUrl1 = 'https://www.hulu.com/watch/12345';
-const candidateUrl2 = 'https://www.litv.tv/vod/drama/content.do?brd_id=123';
+console.log('  ▸ [情境 1: 房主 A 解鎖通用模式，觀眾 B 未開啟加入]');
 const thirdPartyUrl1 = 'https://gimy.ai/watch/789';
 const thirdPartyUrl2 = 'https://8maple.tv/show/101';
 const thirdPartyUrl3 = 'https://anime1.me/23456';
 
-// 1.1 房主 A 處於解鎖狀態 (allowCandidates: true)，在候選與第三方網站開房皆放行
-assert(isUrlAllowed(candidateUrl1, true) === true, '房主 A 解鎖狀態下，Hulu 候選網站判定合法放行');
-assert(isUrlAllowed(candidateUrl2, true) === true, '房主 A 解鎖狀態下，LiTV 影視候選網站判定合法放行');
+// 1.1 房主 A 處於解鎖狀態 (allowCandidates: true)，在第三方網站開房皆放行
 assert(isUrlAllowed(thirdPartyUrl1, true) === true, '房主 A 解鎖狀態下，Gimy 劇迷通用 activeTab 模式判定合法放行');
 assert(isUrlAllowed(thirdPartyUrl2, true) === true, '房主 A 解鎖狀態下，楓林網 8maple 通用 activeTab 模式判定合法放行');
 assert(isUrlAllowed(thirdPartyUrl3, true) === true, '房主 A 解鎖狀態下，Anime1.me 通用 activeTab 模式判定合法放行');
 
 // 1.2 觀眾 B 處於預設鎖定狀態 (allowCandidates: false)，加入時對上述網址全數攔截阻擋跳轉
-assert(isUrlAllowed(candidateUrl1, false) === false, '觀眾 B 未解鎖時，Hulu 候選網站被嚴格判定為未授權並觸發資安攔截');
-assert(isUrlAllowed(candidateUrl2, false) === false, '觀眾 B 未解鎖時，LiTV 影視候選網站被嚴格判定為未授權並觸發資安攔截');
 assert(isUrlAllowed(thirdPartyUrl1, false) === false, '觀眾 B 未解鎖時，Gimy 劇迷高風險網站被嚴格判定為未授權並觸發資安攔截');
 assert(isUrlAllowed(thirdPartyUrl2, false) === false, '觀眾 B 未解鎖時，楓林網被嚴格判定為未授權並觸發資安攔截');
 assert(isUrlAllowed(thirdPartyUrl3, false) === false, '觀眾 B 未解鎖時，Anime1.me 被嚴格判定為未授權並觸發資安攔截');
 
-// 1.3 觀眾 B 隨後在彈窗中連續點擊 3 次版本號解鎖候選模式，即時通過校驗
-assert(isUrlAllowed(candidateUrl1, true) === true, '觀眾 B 點擊版本號解鎖後，再次校驗 Hulu 順利轉為放行');
+// 1.3 觀眾 B 隨後在彈窗中連續點擊 3 次版本號解鎖彩蛋模式，即時通過校驗
 assert(isUrlAllowed(thirdPartyUrl1, true) === true, '觀眾 B 點擊版本號解鎖後，再次校驗 Gimy 順利轉為放行');
 assert(isUrlAllowed(thirdPartyUrl3, true) === true, '觀眾 B 點擊版本號解鎖後，再次校驗 Anime1.me 順利轉為放行');
 
-// 情境 2: 雙方皆開啟非正式支援模式 (A, B 均已解鎖彩蛋)
-console.log('  ▸ [情境 2: 房主 A 與觀眾 B 皆解鎖候選/通用模式]');
+// 情境 2: 雙方皆開啟非正式支援模式 (A, B 均已解鎖彩蛋) 與轉正正式平台
+console.log('  ▸ [情境 2: 房主 A 與觀眾 B 皆解鎖通用模式及轉正平台驗證]');
 const wetvUrl = 'https://wetv.vip/play/123';
-const litvUrl = 'https://www.litv.tv/vod/123';
+const litvUrl = 'https://www.litv.tv/vod/drama/content.do?content_id=123';
 const animeflixUrl = 'https://animeflix.live/watch/456';
-assert(isUrlAllowed(wetvUrl, true) === true, '雙方解鎖模式下，WeTV 順利同步');
-assert(isUrlAllowed(litvUrl, true) === true, '雙方解鎖模式下，LiTV 順利同步');
+assert(isUrlAllowed(wetvUrl, false) === true, '已轉正之 WeTV 預設安全模式下順利同步');
+assert(isUrlAllowed(litvUrl, false) === true, '已轉正之 LiTV 預設安全模式下順利同步');
 assert(isUrlAllowed(animeflixUrl, true) === true, '雙方解鎖模式下，Animeflix 第三方網站順利同步');
 
 // 情境 3: 雙方皆未開啟非正式支援模式 (標準安全模式，18 大正版平台)
@@ -2303,10 +2297,10 @@ console.log('\n--- 測試套件 19: 網址/白名單修復、傳輸層解耦、M
     '[Fix-1] CATCHPLAY+ 保留 /tw/、/id/ 區域路徑前綴與 ?ep= 參數'
   );
   assert(
-    getVideoIdentifier('https://www.kktv.me/play/01000-123_ep2') === 'kktv:01000-123_ep2' &&
-      getCanonicalVideoUrl('https://www.kktv.me/play/01000-123_ep2?from=app') === 'https://www.kktv.me/play/01000-123_ep2' &&
-      isUrlAllowed('https://www.kktv.me/play/01000-123_ep2') === true,
-    '[Fix-1] KKTV 支援含 - 與 _ 劇集 ID，不靜默截斷'
+    isUrlAllowed('https://www.kktv.me/play/01000-123_ep2') === false &&
+      isUrlAllowed('https://www.hbogoasia.tw/play/12345') === false &&
+      isUrlAllowed('https://www.hulu.com/watch/12345') === false,
+    '[Fix-1] 已停運／退場之 KKTV、HBO GO Asia 與獨立版 Hulu 已全面自白名單移除'
   );
   for (const sysPath of ['downloads', 'wallet', 'subscriptions', 'inventory', 'drops', 'moderator']) {
     const url = `https://www.twitch.tv/${sysPath}`;
@@ -2320,9 +2314,9 @@ console.log('\n--- 測試套件 19: 網址/白名單修復、傳輸層解耦、M
       isPlatformActive('https://music.youtube.com/watch?v=dQw4w9WgXcQ') === false &&
       isUrlAllowed('https://m.bilibili.com/video/BV1xx411c7mD') === false &&
       isPlatformActive('https://m.bilibili.com/video/BV1xx411c7mD') === false &&
-      isNonVideoBrowsePage('https://www.hulu.com/') === true &&
+      isNonVideoBrowsePage('https://www.peacocktv.com/') === true &&
       isNonVideoBrowsePage('https://anime1.me/') === true,
-    '[Fix-1] 修正 shared/platforms.ts HOST_WHITELIST 短路漏洞，嚴格攔截未授權子網域並識別候選/高風險首頁'
+    '[Fix-1] 修正 shared/platforms.ts HOST_WHITELIST 短路漏洞，嚴格攔截未授權子網域並識別平台/高風險首頁'
   );
 
   // 2. Platform ID 統一性驗證 (Eliminate gamer/bahamut, disney/disneyplus, prime/primevideo drift)
@@ -2933,6 +2927,184 @@ console.log('\n--- 測試套件 19: 網址/白名單修復、傳輸層解耦、M
         offscreenSrcFix.includes('if (hostCurrentUrl) {'),
       '[BETA-Fix & Item #2] Shadow DOM Watchdog 預覽片脫困探測、Crunchyroll 熱重注 allFrames: true 與 Offscreen approveJoinRequest 防空值覆寫皆已就位'
     );
+
+    // ----------------------------------------------------
+    // 測試套件 27: v2.14.0 全球 65 站完整矩陣、零擴權稽核、退役清理與廣告保護 v2 實測
+    // ----------------------------------------------------
+    console.log('\n--- 測試套件 27: v2.14.0 全球 65 站矩陣、零擴權 Manifest 稽核與廣告保護 v2 ---');
+    const GLOBAL_48_NEW_MATRIX = [
+      // 6 預授權轉正
+      { id: 'litv', raw: 'https://www.litv.tv/vod/drama/content.do?content_id=VOD001234&utm_source=x', browse: 'https://www.litv.tv/', host: 'www.litv.tv' },
+      { id: 'wetv', raw: 'https://wetv.vip/zh-tw/play/abc123/ep456?from=share', browse: 'https://wetv.vip/', host: 'wetv.vip' },
+      { id: 'bilibili_tv', raw: 'https://www.bilibili.tv/en/play/10001/20002?utm_source=x', browse: 'https://www.bilibili.tv/', host: 'www.bilibili.tv' },
+      { id: 'dailymotion', raw: 'https://www.dailymotion.com/video/x8abcde?playlist=x123', browse: 'https://www.dailymotion.com/', host: 'www.dailymotion.com' },
+      { id: 'peacock', raw: 'https://www.peacocktv.com/watch/playback/vod/GMO_0001?utm_medium=a', browse: 'https://www.peacocktv.com/', host: 'www.peacocktv.com' },
+      { id: 'paramount', raw: 'https://www.paramountplus.com/shows/halo/video/abc123XYZ/?ref=1', browse: 'https://www.paramountplus.com/', host: 'www.paramountplus.com' },
+      // 全球跨區 (5)
+      { id: 'kick', raw: 'https://kick.com/xqc?ref=home', browse: 'https://kick.com/browse', host: 'kick.com' },
+      { id: 'tubi', raw: 'https://tubitv.com/movies/100001234/sample?utm_source=1', browse: 'https://tubitv.com/', host: 'tubitv.com' },
+      { id: 'plutotv', raw: 'https://pluto.tv/en/on-demand/movies/61a2b3c4d5?utm_source=1', browse: 'https://pluto.tv/', host: 'pluto.tv' },
+      { id: 'viki', raw: 'https://www.viki.com/videos/1234567v?utm_source=1', browse: 'https://www.viki.com/', host: 'www.viki.com' },
+      { id: 'mubi', raw: 'https://mubi.com/en/films/in-the-mood-for-love/watch?ref=1', browse: 'https://mubi.com/', host: 'mubi.com' },
+      // 大中華補齊 (3)
+      { id: 'youku', raw: 'https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html?spm=a2h0c', browse: 'https://www.youku.com/', host: 'v.youku.com' },
+      { id: 'qqvideo', raw: 'https://v.qq.com/x/cover/mzc00200abc/v0045xyz.html?ptag=1', browse: 'https://v.qq.com/', host: 'v.qq.com' },
+      { id: 'mgtv', raw: 'https://www.mgtv.com/b/123456/7890123.html?cxid=1', browse: 'https://www.mgtv.com/', host: 'www.mgtv.com' },
+      // 日本 (4)
+      { id: 'abema', raw: 'https://abema.tv/video/episode/26-149_s1_p1?utm_source=x', browse: 'https://abema.tv/', host: 'abema.tv' },
+      { id: 'tver', raw: 'https://tver.jp/episodes/ep12345abc?utm_source=x', browse: 'https://tver.jp/', host: 'tver.jp' },
+      { id: 'unext', raw: 'https://video.unext.jp/play/SID0012345/ED0056789?ref=1', browse: 'https://video.unext.jp/', host: 'video.unext.jp' },
+      { id: 'danime', raw: 'https://animestore.docomo.ne.jp/animestore/sc_d_pc?partId=12345678&utm_source=1', browse: 'https://animestore.docomo.ne.jp/', host: 'animestore.docomo.ne.jp' },
+      // 韓國 (5)
+      { id: 'chzzk', raw: 'https://chzzk.naver.com/live/75cbf189b3bb8f9f687d1aca0d0a38ed?ref=1', browse: 'https://chzzk.naver.com/', host: 'chzzk.naver.com' },
+      { id: 'soop', raw: 'https://vod.sooplive.co.kr/player/123456789?ref=1', browse: 'https://www.sooplive.co.kr/', host: 'vod.sooplive.co.kr' },
+      { id: 'tving', raw: 'https://www.tving.com/player/E004012345?utm_source=1', browse: 'https://www.tving.com/', host: 'www.tving.com' },
+      { id: 'wavve', raw: 'https://www.wavve.com/player/vod?contentid=K02_T2024-0001.1&utm_source=1', browse: 'https://www.wavve.com/', host: 'www.wavve.com' },
+      { id: 'coupangplay', raw: 'https://www.coupangplay.com/play/abc12345-6789?ref=1', browse: 'https://www.coupangplay.com/', host: 'www.coupangplay.com' },
+      // 東南亞 (5)
+      { id: 'viu', raw: 'https://www.viu.com/ott/sg/en/vod/2345678/Sample-Drama?utm_source=1', browse: 'https://www.viu.com/', host: 'www.viu.com' },
+      { id: 'vidio', raw: 'https://www.vidio.com/watch/8123456-sample-ep?utm_source=1', browse: 'https://www.vidio.com/', host: 'www.vidio.com' },
+      { id: 'mewatch', raw: 'https://www.mewatch.sg/watch/Sample-Show-E1-123456?utm_source=1', browse: 'https://www.mewatch.sg/', host: 'www.mewatch.sg' },
+      { id: 'trueid', raw: 'https://movie.trueid.net/th-th/watch/abc12345?utm_source=1', browse: 'https://movie.trueid.net/', host: 'movie.trueid.net' },
+      { id: 'iwanttfc', raw: 'https://www.iwanttfc.com/watch/episode-12345?utm_source=1', browse: 'https://www.iwanttfc.com/', host: 'www.iwanttfc.com' },
+      // 印度／南亞 (3)
+      { id: 'jiohotstar', raw: 'https://www.jiohotstar.com/in/shows/sample-show/123456/watch?utm_source=1', browse: 'https://www.jiohotstar.com/', host: 'www.jiohotstar.com' },
+      { id: 'sonyliv', raw: 'https://www.sonyliv.com/shows/sample-1700001234?utm_source=1', browse: 'https://www.sonyliv.com/', host: 'www.sonyliv.com' },
+      { id: 'zee5', raw: 'https://www.zee5.com/movies/details/sample-movie/0-0-1z512345?utm_source=1', browse: 'https://www.zee5.com/', host: 'www.zee5.com' },
+      // 澳洲／紐西蘭 (5)
+      { id: 'stan', raw: 'https://play.stan.com.au/programs/1234567/play?utm_source=1', browse: 'https://www.stan.com.au/', host: 'play.stan.com.au' },
+      { id: 'binge', raw: 'https://binge.com.au/shows/show-sample!12345?utm_source=1', browse: 'https://binge.com.au/', host: 'binge.com.au' },
+      { id: 'abciview', raw: 'https://iview.abc.net.au/video/ZW1234A001S00?utm_source=1', browse: 'https://iview.abc.net.au/', host: 'iview.abc.net.au' },
+      { id: 'sbsondemand', raw: 'https://www.sbs.com.au/ondemand/watch/2345678901?utm_source=1', browse: 'https://www.sbs.com.au/', host: 'www.sbs.com.au' },
+      { id: 'tvnz', raw: 'https://www.tvnz.co.nz/shows/sample/episodes/s1-e1?utm_source=1', browse: 'https://www.tvnz.co.nz/', host: 'www.tvnz.co.nz' },
+      // 歐洲 (8)
+      { id: 'bbciplayer', raw: 'https://www.bbc.co.uk/iplayer/episode/m001abc2/sample?utm_source=1', browse: 'https://www.bbc.co.uk/', host: 'www.bbc.co.uk' },
+      { id: 'itvx', raw: 'https://www.itv.com/watch/sample-show/10a1234?utm_source=1', browse: 'https://www.itv.com/', host: 'www.itv.com' },
+      { id: 'channel4', raw: 'https://www.channel4.com/programmes/sample/on-demand/71234-001?utm_source=1', browse: 'https://www.channel4.com/', host: 'www.channel4.com' },
+      { id: 'arte', raw: 'https://www.arte.tv/en/videos/112233-000-A/sample-doc/?utm_source=1', browse: 'https://www.arte.tv/', host: 'www.arte.tv' },
+      { id: 'canalplus', raw: 'https://www.canalplus.com/cinema/sample/h/12345678_50001?utm_source=1', browse: 'https://www.canalplus.com/', host: 'www.canalplus.com' },
+      { id: 'joyn', raw: 'https://www.joyn.de/play/serien/sample-show/1-1-pilot?utm_source=1', browse: 'https://www.joyn.de/', host: 'www.joyn.de' },
+      { id: 'rtveplay', raw: 'https://www.rtve.es/play/videos/sample-show/ep-1/12345678/?utm_source=1', browse: 'https://www.rtve.es/', host: 'www.rtve.es' },
+      { id: 'raiplay', raw: 'https://www.raiplay.it/video/2026/01/sample-video-1234.html?utm_source=1', browse: 'https://www.raiplay.it/', host: 'www.raiplay.it' },
+      // 中南美洲 (4)
+      { id: 'globoplay', raw: 'https://globoplay.globo.com/v/12345678/?utm_source=1', browse: 'https://globoplay.globo.com/', host: 'globoplay.globo.com' },
+      { id: 'vix', raw: 'https://vix.com/es-es/video/video-1234567?utm_source=1', browse: 'https://vix.com/', host: 'vix.com' },
+      { id: 'mercadoplay', raw: 'https://play.mercadolivre.com.br/assistir/sample-movie-123?utm_source=1', browse: 'https://play.mercadolivre.com.br/', host: 'play.mercadolivre.com.br' },
+      { id: 'clarovideo', raw: 'https://www.clarovideo.com/mexico/player/1234567?utm_source=1', browse: 'https://www.clarovideo.com/', host: 'www.clarovideo.com' }
+    ];
+
+    assert(GLOBAL_48_NEW_MATRIX.length === 48, '[v2.14.0] 擴充與轉正矩陣完整涵蓋全部 48 個平台 (17 既有 + 48 新增/轉正 = 65 站)');
+    for (const item of GLOBAL_48_NEW_MATRIX) {
+      const detected = getPlatformByUrl(item.raw);
+      const vidId = getVideoIdentifier(item.raw);
+      const canon = getCanonicalVideoUrl(item.raw);
+      const adapter = PLATFORM_ADAPTERS.find((a) => a.id === item.id);
+      assert(
+        detected?.id === item.id &&
+          isUrlAllowed(item.raw, false) === true &&
+          isServerUrlAllowed(item.raw) === true &&
+          Boolean(vidId && vidId.startsWith(`${item.id}:`)) &&
+          isNonVideoBrowsePage(item.raw) === false &&
+          isNonVideoBrowsePage(item.browse) === true &&
+          isSameVideoOrWebsite(item.raw, canon) === true &&
+          Boolean(adapter && adapter.hostnames.some((h) => item.host.includes(h))),
+        `[v2.14.0 全球矩陣] ${item.id} 白名單/ID(${vidId})/Browse隔離/防重整/Adapter 全鏈路通過`
+      );
+    }
+
+    // 2. Manifest 靜態零擴權稽核 & optional_host_permissions 100% 覆蓋率稽核
+    const V213_STATIC_HOSTS = new Set([
+      'https://www.youtube.com/*', 'https://youtube.com/*', 'https://m.youtube.com/*', 'https://youtu.be/*',
+      'https://www.bilibili.com/*', 'https://bilibili.com/*', 'https://www.nicovideo.jp/*', 'https://nicovideo.jp/*',
+      'https://www.netflix.com/*', 'https://netflix.com/*', 'https://vimeo.com/*', 'https://*.vimeo.com/*',
+      'https://ani.gamer.com.tw/*', 'https://www.twitch.tv/*', 'https://twitch.tv/*', 'https://clips.twitch.tv/*',
+      'https://www.disneyplus.com/*', 'https://disneyplus.com/*', 'https://www.primevideo.com/*', 'https://primevideo.com/*',
+      'https://www.amazon.com/*', 'https://www.myvideo.net.tw/*', 'https://myvideo.net.tw/*',
+      'https://www.linetv.tw/*', 'https://linetv.tw/*', 'https://www.kktv.me/*', 'https://kktv.me/*',
+      'https://www.crunchyroll.com/*', 'https://crunchyroll.com/*', 'https://static.crunchyroll.com/*',
+      'https://video.friday.tw/*', 'https://www.max.com/*', 'https://max.com/*', 'https://play.max.com/*',
+      'https://www.hbomax.com/*', 'https://hbomax.com/*', 'https://play.hbomax.com/*',
+      'https://www.iq.com/*', 'https://iq.com/*', 'https://www.iqiyi.com/*', 'https://iqiyi.com/*',
+      'https://tv.apple.com/*', 'https://www.catchplay.com/*', 'https://catchplay.com/*',
+      'https://www.litv.tv/*', 'https://litv.tv/*', 'https://wetv.vip/*', 'https://www.wetv.vip/*',
+      'https://www.bilibili.tv/*', 'https://bilibili.tv/*', 'https://www.dailymotion.com/*', 'https://dailymotion.com/*',
+      'https://www.hulu.com/*', 'https://hulu.com/*', 'https://www.peacocktv.com/*', 'https://peacocktv.com/*',
+      'https://www.paramountplus.com/*', 'https://paramountplus.com/*',
+      'https://www.hbogoasia.tw/*', 'https://hbogoasia.tw/*', 'https://www.hbogoasia.com/*', 'https://hbogoasia.com/*',
+      'https://syncine.fly.dev/*'
+    ]);
+    const currentStaticHosts = manifestObj.host_permissions || [];
+    const addedStaticHosts = currentStaticHosts.filter((h) => !V213_STATIC_HOSTS.has(h));
+    assert(
+      addedStaticHosts.length === 0 &&
+        !currentStaticHosts.includes('https://www.kktv.me/*') &&
+        !currentStaticHosts.includes('https://www.hulu.com/*') &&
+        !currentStaticHosts.includes('https://www.hbogoasia.tw/*'),
+      `[v2.14.0 零擴權稽核] 靜態 host_permissions 零新增（嚴格為 v2.13.0 子集，已移除 KKTV/Hulu/HBO GO Asia；新增=${addedStaticHosts.length}）`
+    );
+
+    const optManifestSet = new Set(manifestObj.optional_host_permissions || []);
+    const optionalPlatforms = PLATFORM_REGISTRY.filter((p) => p.permissionMode === 'OPTIONAL');
+    const missingOptionalOrigins = optionalPlatforms
+      .flatMap((p) => p.optionalHostPatterns || [])
+      .filter((origin) => !optManifestSet.has(origin));
+    assert(
+      optionalPlatforms.length === 42 && missingOptionalOrigins.length === 0 && !optManifestSet.has('<all_urls>'),
+      `[v2.14.0 按需授權稽核] 全數 42 個 OPTIONAL 平台之 Origin 100% 宣告於 optional_host_permissions 且零 <all_urls> (missing=${missingOptionalOrigins.length})`
+    );
+
+    // 3. Ad Protection v2 實測 (broadcastSeek 封堵 + detectVisibleAdPlaying 防誤判 + Post-Ad Auto-Resync)
+    assert(
+      syncEngineSrcFix.includes('function broadcastSeek') &&
+        syncEngineSrcFix.includes('evaluateAdTransitionAndResync') &&
+        /function broadcastSeek[\s\S]{0,260}isCurrentPlatformAdPlaying\(\)/.test(syncEngineSrcFix),
+      '[v2.14.0 AdGuard v2] broadcastSeek 已加入廣告攔截防線且實裝廣告結束自動回拉狀態機 (evaluateAdTransitionAndResync)'
+    );
+
+    const prevDocAd = globalThis.document;
+    const prevWinAd = globalThis.window;
+    try {
+      globalThis.window = {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+      };
+      const fakeMainPlaying = {
+        paused: false,
+        readyState: 4,
+        currentSrc: 'blob:https://example.com/main',
+        getAttribute: () => 'blob:https://example.com/main'
+      };
+      const fakeStaleVjsIndicator = {
+        offsetWidth: 800,
+        offsetHeight: 450,
+        classList: { contains: (cls) => cls === 'vjs-ad-playing' }
+      };
+      const fakeActiveCountdown = {
+        offsetWidth: 120,
+        offsetHeight: 24,
+        classList: { contains: () => false }
+      };
+      // 案例 A：僅殘留 .vjs-ad-playing 但主正片已正常播放 -> 不誤判為廣告
+      globalThis.document = {
+        querySelectorAll: (sel) => (sel === '.vjs-ad-playing' ? [fakeStaleVjsIndicator] : []),
+        querySelector: (sel) => (sel === 'video.vjs-tech' ? fakeMainPlaying : null)
+      };
+      assert(
+        domUtilsForTie.detectVisibleAdPlaying(undefined, '.vjs-ad-playing', 'video.vjs-tech') === false,
+        '[v2.14.0 AdGuard v2] 僅殘留 .vjs-ad-playing 且主正片播放中時不誤判為廣告'
+      );
+      // 案例 B：可見廣告倒數標籤出現 -> 精準判為廣告中
+      globalThis.document = {
+        querySelectorAll: (sel) => (sel === '[data-a-target="video-ad-label"]' ? [fakeActiveCountdown] : []),
+        querySelector: () => null
+      };
+      assert(
+        domUtilsForTie.detectVisibleAdPlaying(undefined, '[data-a-target="video-ad-label"]', 'video') === true,
+        '[v2.14.0 AdGuard v2] 可見廣告標籤出現時精準判為廣告播放中'
+      );
+    } finally {
+      globalThis.document = prevDocAd;
+      globalThis.window = prevWinAd;
+    }
   }
 }
 

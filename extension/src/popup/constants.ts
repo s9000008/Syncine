@@ -30,7 +30,6 @@ export type PlatformStatusKey =
   | 'primeConnected'
   | 'myVideoConnected'
   | 'lineTvConnected'
-  | 'kktvConnected'
   | 'crunchyrollConnected'
   | 'fridayConnected'
   | 'maxConnected'
@@ -51,7 +50,6 @@ export const PLATFORM_TAB_STATUS_KEY_MAP: Record<string, PlatformStatusKey> = {
   prime: 'primeConnected',
   myvideo: 'myVideoConnected',
   linetv: 'lineTvConnected',
-  kktv: 'kktvConnected',
   crunchyroll: 'crunchyrollConnected',
   friday: 'fridayConnected',
   max: 'maxConnected',

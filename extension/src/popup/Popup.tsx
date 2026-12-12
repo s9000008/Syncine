@@ -15,6 +15,7 @@ import {
   isPlatformActive,
   isPlatformDomainPermitted,
   isUniversalSupportedUrl,
+  getPlatformByDomain,
   getPlatformByUrl,
   getHighRiskPlatform
 } from '../platforms';
@@ -73,6 +74,7 @@ export default function Popup() {
   const [, setVersionClicks] = useState<number>(0);
   const [unlockToast, setUnlockToast] = useState<string | null>(null);
   const [isVersionHovered, setIsVersionHovered] = useState<boolean>(false);
+  const [optionalPermGranted, setOptionalPermGranted] = useState<boolean>(true);
 
   const versionClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unlockToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -252,9 +254,32 @@ export default function Popup() {
   }, [translateReturnCode]);
 
   const currentPlatform = getPlatformByUrl(activeTabUrl);
+  const activeDomainPlatform = currentPlatform || getPlatformByDomain(activeTabUrl);
   const isTargetSite = isPlatformActive(activeTabUrl, candidatesUnlocked);
   const syncedUrl = roomState?.currentUrl || '';
   const isSyncedTargetSite = Boolean(syncedUrl && isPlatformActive(syncedUrl, candidatesUnlocked));
+
+  useEffect(() => {
+    const optOrigins =
+      activeDomainPlatform?.permissionMode === 'OPTIONAL' ? activeDomainPlatform.optionalHostPatterns || [] : [];
+    if (optOrigins.length === 0 || typeof chrome === 'undefined' || !chrome.permissions?.contains) {
+      setOptionalPermGranted(true);
+      return;
+    }
+    let cancelled = false;
+    try {
+      chrome.permissions.contains({ origins: optOrigins }, (granted) => {
+        if (!cancelled) {
+          setOptionalPermGranted(Boolean(granted));
+        }
+      });
+    } catch {
+      if (!cancelled) setOptionalPermGranted(true);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDomainPlatform?.id, activeTabUrl]);
 
   const sanitizeFaviconUrl = (rawUrl?: string): string => {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -369,6 +394,8 @@ export default function Popup() {
   const tabStatusLabel = isTargetSite
     ? activeStatusKey
       ? t.tabStatus[activeStatusKey]
+      : currentPlatform
+      ? t.tabStatus.platformConnected(displaySiteName)
       : t.tabStatus.genericModeConnected(displaySiteName)
     : t.tabStatus.notSupported;
   const tabStatusTooltip = isTargetSite ? tabStatusLabel : t.tabStatus.supportedTooltip;
@@ -934,6 +961,13 @@ export default function Popup() {
           isTargetSite={isTargetSite}
           currentPlatformId={currentPlatform?.id}
           currentPlatformTier={currentPlatform?.supportTier}
+          currentPlatformRegion={currentPlatform?.region || activeDomainPlatform?.region}
+          optionalPermissionPlatform={
+            activeDomainPlatform?.permissionMode === 'OPTIONAL' && !optionalPermGranted
+              ? activeDomainPlatform
+              : null
+          }
+          onOptionalPermissionGranted={() => setOptionalPermGranted(true)}
           candidatesUnlocked={candidatesUnlocked}
           tabStatusLabel={tabStatusLabel}
           tabStatusTooltip={tabStatusTooltip}
@@ -955,7 +989,13 @@ export default function Popup() {
             supportedListUniversalNote: t.tabStatus.supportedListUniversalNote,
             supportedListUniversalActive: t.tabStatus.supportedListUniversalActive,
             reportSiteCompatBtn: t.tabStatus.reportSiteCompatBtn,
-            reportConnectionQuickBtn: t.tabStatus.reportConnectionQuickBtn
+            reportConnectionQuickBtn: t.tabStatus.reportConnectionQuickBtn,
+            optionalPermissionNeeded: t.tabStatus.optionalPermissionNeeded,
+            grantPermissionBtn: t.tabStatus.grantPermissionBtn,
+            grantPermissionSuccess: t.tabStatus.grantPermissionSuccess,
+            grantPermissionDenied: t.tabStatus.grantPermissionDenied,
+            optionalBadgeHint: t.tabStatus.optionalBadgeHint,
+            regionLabels: t.tabStatus.regionLabels
           }}
           onOpenIssueReporter={handleOpenIssueReporter}
         />

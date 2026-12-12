@@ -7,6 +7,20 @@ export type PlaybackStateProvider = () => {
   safePlayVideo: (video: HTMLVideoElement) => void;
 };
 
+export interface DeclarativeAdapterSpec {
+  id: string;
+  hostnames: string[];
+  videoSelector: string;
+  useDeepShadowDom?: boolean;
+  adContainerSelector?: string;
+  adIndicatorSelector?: string;
+  playlistPathOrSearchCheck?: (loc: Location) => boolean;
+  playlistDomSelector: string;
+  playlistClickSelector: string;
+  playlistIgnoreSelector?: string;
+  playlistClickLabel: string;
+}
+
 export interface VideoPlatformAdapter {
   id: string;
   hostnames: string[];

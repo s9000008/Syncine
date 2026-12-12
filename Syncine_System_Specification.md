@@ -1,4 +1,4 @@
-# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.13.0)
+# Syncine (同映) - 跨平台網頁影片同步播放系統完整開發規格書 (v2.14.0)
 
 > **環境與用途說明**：本文件專為 **Google Antigravity** 及 AI 開發助理設計。內含三模彈性連線架構（預設官方中繼 / 自架 IP 模式 / WebRTC P2P 直連）、核心同步演算法、MV3 Offscreen 載體、保活防禦、邊界條件、WebSocket 通訊協定（Type Definitions）以及未來預期功能規劃。請嚴格依據此規格書進行前後端程式碼生成與維護。
 
@@ -9,31 +9,42 @@
 ### 1.1 系統目標
 本專案旨在開發一款瀏覽器擴充套件（Chrome Extension V3），配合彈性連線機制（預設中繼、自架伺服器、WebRTC P2P 直連），實現跨地理位置、跨網頁、低延遲的網頁影片「即時同步播放」服務。
 
-### 1.2 支援目標網站（當前版本正式支援 18 大正版影音串流平台）
-1. **YouTube**：標準網頁版影片播放頁（處理 SPA 網頁架構、廣告過濾，並以 MV3 `world: "MAIN"` 橋接調用原生 `#movie_player` API 進行安全 Seek/Play/Pause/Rate 控制，搭配 `video.seeking` 互斥防線杜絕進度條拖曳偽暫停與 DASH/MSE 分片卡頓）。
-2. **Bilibili (嗶哩嗶哩)**：標準網頁版影片與番劇播放頁（處理動態載入 DOM、分 P 與番劇 ep/ss）。
-3. **Niconico (ニコニコ動画)**：`nicovideo.jp/watch/*` 播放頁（處理多重 `<video>` 篩選、廣告容器隔離與 SPA 導航）。
-4. **CATCHPLAY+**：`catchplay.com/watch/*`、`catchplay.com/*/watch/*` 等正版隨選串流播放頁（處理 SPA 選集導航與連播偵測）。
-5. **Netflix**：`netflix.com/watch/*` 播放頁（處理 SPA 路由導航、專屬播放容器 `.watch-video video` 選擇器、影片唯一識別碼 `netflix:<numericId>` 提取，並以 MV3 `world: "MAIN"` 橋接調用 Cadmium VideoPlayer API 進行安全 Seek/Play/Pause，防範直接修改 `currentTime` 觸發 DRM/播放器崩潰）。
-6. **Vimeo**：標準影片與 Showcase 展示集、頻道播放頁（處理 `.vp-video-wrapper video`、播放清單與 Next video）。
-7. **巴哈姆特動畫瘋**：`ani.gamer.com.tw/animeVideo.php?sn=*`（處理 Video.js 播放器與選集季別切換）。
-8. **Twitch**：VOD 隨選影片、Clips 剪輯與直播頻道頁。
-9. **Disney+**：`disneyplus.com/video/*`、`/play/*`（`/series/*` 歸類為劇集介紹瀏覽頁而非播放頁，點擊 `episode-card` 進入 `/play/*` 後自動鎖定同步；處理 Shadow DOM 穿透、BTM 播放器與 Next Episode 連播）。
-10. **Prime Video / Amazon**：`primevideo.com/detail/*`、`primevideo.com/watch?gti=*` 與 `amazon.com/gp/video/(detail/*|watch?gti=*)`（含背景預告片 `<video>` 過濾與選集連播）。
-11. **MyVideo**：`myvideo.net.tw/details/*` 與 `/player/*` 繁中優質串流。
-12. **LINE TV**：`linetv.tw/drama/*` 台灣與亞洲戲劇/綜藝/動漫串流。
-13. **KKTV**：`kktv.me/play/*` 日劇動漫第一品牌串流。
-14. **Crunchyroll**：`crunchyroll.com/watch/*` 全球動漫旗艦平台（含嵌入式播放器來源 `static.crunchyroll.com`）。
-15. **遠傳 friDay 影音**：`video.friday.tw/(drama|movie|anime|show)/detail/*` 台灣院線與日韓獨家平台。
-16. **Max (HBO Max)**：`play.max.com/video/watch/*` 全球頂級影集電影平台。
-17. **愛奇藝 (iQIYI)**：`iq.com/play/*` 與 `iqiyi.com/v_*.html` 亞洲頂級華語與動漫串流。
-18. **Apple TV+**：`tv.apple.com/...` 全球頂級原創影集電影串流平台。
+### 1.2 支援目標網站（全球 9 大區域 65 大正版影音串流平台終極總表）
+系統以單一真理來源 [`shared/platforms.ts`](shared/platforms.ts) 管理全球 9 大區域共 **65 個穩定營運中之官方正版 PC 串流平台**，分為「靜態預授權（23 站，沿用既有機制且只減不增）」與「MV3 按需動態授權（42 站，`optional_host_permissions` 零更新警告）」兩層：
+
+#### A. 靜態預授權正式平台（23 站 — 含 7 大已驗證 VERIFIED ＋ 16 大實驗性 BETA）
+1. **YouTube** (`VERIFIED / FREE`)：標準播放頁、Shorts、Live（含 `world: "MAIN"` 原生 `#movie_player` Bridge 與廣告過濾）。
+2. **Bilibili** (`VERIFIED / FREE`)：網頁版影片、分 P (`?p=`)、合集 (`/list/`) 與番劇 (`/bangumi/play/`)。
+3. **Niconico** (`VERIFIED / FREE`)：`nicovideo.jp/watch/*`（多重 `<video>` 篩選、廣告容器隔離與 SPA 連播）。
+4. **Netflix** (`VERIFIED / PAID`)：`netflix.com/watch/*`（含 `world: "MAIN"` Cadmium VideoPlayer Bridge 與選集連播）。
+5. **Vimeo** (`VERIFIED / FREE`)：標準影片、Showcase 與頻道播放頁。
+6. **巴哈姆特動畫瘋** (`VERIFIED / PAID`)：`ani.gamer.com.tw/animeVideo.php?sn=*`（Video.js 與防殘留廣告 class 誤判）。
+7. **Twitch** (`VERIFIED / FREE`)：直播頻道、VOD 隨選與 Clips 剪輯（含廣告偵測）。
+8. **Disney+** (`BETA / PAID`)：`disneyplus.com/video/*`、`/play/*`（Shadow DOM 穿透，承接 Hulu 整合片庫）。
+9. **Prime Video** (`BETA / PAID`)：`primevideo.com` 與 `www.amazon.com/gp/video/*`（預告片過濾，承接原 MX Player 片庫）。
+10. **Max (HBO)** (`BETA / PAID`)：`max.com`、`hbomax.com`（承接已退役之 HBO GO Asia）。
+11. **Apple TV+** (`BETA / PAID`)：`tv.apple.com`（Shadow DOM 穿透與背景預覽片降權）。
+12. **Crunchyroll** (`BETA / PAID`)：`crunchyroll.com/watch/*` 與 `static.crunchyroll.com` 嵌入式播放器框架。
+13. **LINE TV** (`BETA / PAID`)：`linetv.tw/drama/*`（承接已於 2025/12/31 停運併入之原 KKTV 片庫）。
+14. **MyVideo** (`BETA / PAID`)、`遠傳 friDay 影音` (`BETA / PAID`)、`愛奇藝 iQIYI` (`BETA / PAID`)、`CATCHPLAY+` (`BETA / PAID`)。
+15. **預授權轉正 6 大平台 (`v2.14.0` 零擴權啟用)**：**LiTV 立視線上影視** (`FREE`)、**Bilibili 國際版 `bilibili.tv`** (`FREE`)、**Dailymotion** (`FREE`)、**WeTV** (`PAID`)、**Peacock** (`PAID`)、**Paramount+** (`PAID`)。
+
+#### B. 全球 9 大區域按需動態授權平台（42 站 — `optional_host_permissions`，全部 `BETA`）
+* **🌍 全球跨區 (5)**：Kick (`kick.com`)、Tubi (`tubitv.com`)、Pluto TV (`pluto.tv`)、Rakuten Viki (`viki.com`)、MUBI (`mubi.com`)。
+* **🇨🇳 大中華補齊 (3)**：優酷 Youku (`v.youku.com`/`youku.com`)、騰訊視頻 (`v.qq.com`)、芒果TV (`mgtv.com`)。
+* **🇯🇵 日本 (4)**：ABEMA (`abema.tv`)、TVer (`tver.jp`)、U-NEXT (`video.unext.jp`)、dアニメストア (`animestore.docomo.ne.jp`)。
+* **🇰🇷 韓國 (5)**：CHZZK 치지직 (`chzzk.naver.com`)、SOOP (`sooplive.co.kr`)、TVING (`tving.com`)、Wavve (`wavve.com`)、Coupang Play (`coupangplay.com`)。
+* **🌴 東南亞 (5)**：Viu (`viu.com`)、Vidio (`vidio.com`)、meWATCH (`mewatch.sg`)、TrueID (`*.trueid.net`)、iWantTFC (`iwanttfc.com`)。
+* **🇮🇳 印度／南亞 (3)**：JioHotstar (`hotstar.com`/`jiohotstar.com`，同步覆蓋東南亞 Hotstar)、SonyLIV (`sonyliv.com`)、ZEE5 (`zee5.com`)。
+* **🇦🇺🇳🇿 澳洲與紐西蘭 (5)**：Stan (`stan.com.au`)、BINGE (`binge.com.au`)、ABC iview (`iview.abc.net.au`)、SBS On Demand (`sbs.com.au`)、TVNZ+ (`tvnz.co.nz`)。
+* **🇪🇺🇬🇧 歐洲 (8)**：BBC iPlayer (`www.bbc.co.uk`)、ITVX (`itv.com`)、Channel 4 (`channel4.com`)、ARTE (`arte.tv`)、Canal+ (`canalplus.com`)、Joyn (`joyn.de`)、RTVE Play (`rtve.es`)、RaiPlay (`raiplay.it`)。
+* **🌎 中南美洲 (4)**：Globoplay (`globoplay.globo.com`)、ViX (`vix.com`)、Mercado Play (`play.mercadolibre.*`/`play.mercadolivre.com.br`)、Claro video (`clarovideo.com`)。
 
 > [!NOTE]
-> **功能範疇與非官方站台隔離說明**：
-> 1. **WebRTC P2P 點對點直連架構**：採用 Chrome MV3 官方推薦之 `chrome.offscreen` Document 承載 PeerJS 與原生 `RTCPeerConnection` / `RTCDataChannel`，以統一 6 碼邀請碼 (`P2P:<RoomID>`) 搭配房主入房審核佇列實現星狀拓撲加密直連。
-> 2. **18 大正式開放平台與預授權解耦架構**：現行版本正式實裝上述 18 大正版串流平台專屬適配器（`VideoPlatformAdapter`）與選集連播同步，並透過統一之 `shared/platforms.ts` 中央登錄表實現「Manifest 權限預授權」與「實際開放支援名單」完全解耦（詳見第 5.4 節）。
-> 3. **非官方／高風險站台隔離**：`Anime1.me` 等未授權影視網站已完全移出 `manifest.json` 靜態授權與正式支援清單，僅收錄於 `HIGH_RISK_STREAMING_CATALOG` 作為開發測試彩蛋解鎖後之 `activeTab` 非正式支援示範（預設鎖定狀態下不予支援）。
+> **退役清理與非官方站台隔離說明**：
+> 1. **已停運／退場平台清理 (`v2.14.0`)**：已停運併入 LINE TV 之 **KKTV (`kktv.me`)**、已全面退役由 Max 取代之 **HBO GO Asia (`hbogoasia.*`)** 與步入整併進 Disney+ 之 **獨立版 Hulu (`hulu.com`)** 均已徹底自 `shared/platforms.ts` 與 `manifest.json` 移除；另不納入已退役品牌 Amazon MX Player 與重整縮編之 Viaplay。
+> 2. **零擴權靜默更新保證**：新增 42 站全數宣告於 `manifest.json` 之 `optional_host_permissions`，靜態 `host_permissions` 僅做減法清理，確保既有線上用戶升級 `v2.14.0` 與未來升級 `v3.0.0` 皆 **100% 無痛靜默、零自動停用警告**。
+> 3. **非官方／高風險站台隔離**：`Anime1.me` 等未授權影視網站完全隔離於 `HIGH_RISK_STREAMING_CATALOG`，零 Manifest 宣告，僅於彩蛋解鎖後經 `activeTab` 手動測試放行。
 
 ---
 
@@ -206,6 +217,20 @@ if (message.data.action !== 'HEARTBEAT' || timeDiff > 3) {
 4. **延遲補償夾制 (Clock-Skew Guard)**：
    - 單程延遲補償嚴格限制於 `[0, 1.5]` 秒，避免跨電腦系統時間誤差導致每次心跳反覆觸發強制跳轉。
 
+#### 4.2.4 跨平台廣告保護與廣告後自動回拉演算法 (Ad Protection v2 & Post-Ad Auto-Resync)
+為避免前導／插播廣告（IMA、DAI、SSAI、平台內建廣告層）破壞同步進度，系統實作四層廣告防禦與自動回拉狀態機：
+1. **多平台防誤判廣告偵測 (`detectVisibleAdPlaying`)**：
+   - 除 YouTube、Niconico、巴哈姆特動畫瘋外，宣告式適配器全面支援 `adContainerSelector` 與 `adIndicatorSelector`（涵蓋 Twitch、LINE TV、iQIYI、Crunchyroll、LiTV、Dailymotion、Youku、騰訊視頻、芒果TV、ABEMA、TVer、CHZZK、SOOP、TVING、Viu、Vidio、meWATCH、TrueID、JioHotstar、SonyLIV、ZEE5、Tubi、Pluto TV、Viki、SBS On Demand、TVNZ+、ITVX、Channel 4、Joyn、RaiPlay、Globoplay、ViX、Mercado Play 等）。
+   - 嚴格核驗廣告元素可見性（`offsetWidth > 0 && offsetHeight > 0`、`display !== 'none'`、`visibility !== 'hidden'`）；若僅殘留廣告狀態 class 但主正片 `<video>` 已具來源且持續播放，則不誤判為廣告。
+2. **廣告期間全事件靜默隔離（含 `broadcastSeek` 封堵）**：
+   - 當 `isCurrentPlatformAdPlaying() === true` 時，強制靜音 `startHeartbeat()`、`applySyncState()`、`play`、`pause` 與 **`broadcastSeek()`**，杜絕點擊「略過廣告」或廣告切換回正片瞬間把 `0:00` 誤廣播給全房。
+3. **廣告結束瞬間自動重拉／重推 (`wasAdPlaying: true → false`)**：
+   - 1 秒 Watchdog 與 `playing` 事件監測廣告狀態由 `true` 轉為 `false`（內建 2 秒防抖冷卻 `lastPostAdResyncAt`）：
+     - 先執行 `findVideoElement()` 檢查播放器是否替換正片 `<video>` 節點，若有變更立即 `attachVideoListeners(nextVideo)`。
+     - **觀眾端 (Guest)**：立即重置 `hasReceivedInitialSync = false` 並發送 `BG_REQUEST_INIT_SYNC`，於 1 秒內拉齊房主真實進度與播放狀態，無須苦等下一次 3 秒心跳。
+     - **房主端 (Host)**：延遲 `400ms` 待正片時間軸穩定且未處於 `seeking` 時，主動補發一筆權威 `HEARTBEAT`，使提早結束廣告的觀眾立即收斂。
+4. **生命週期清理**：離房與 `deactivateContentScript()` 時重置 `wasAdPlaying = false` 與冷卻時間戳。
+
 ---
 
 ## 5. 安全防禦與權限管理
@@ -334,19 +359,18 @@ if (isAlreadyOnVideo) {
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-#### 5.4.1 設計動機與 Chrome MV3 權限規範
-- **痛點**：Chrome 擴充套件若在版本更新中於 `host_permissions` 新增先前未宣告之 Host，Chrome 瀏覽器會自動停用該擴充套件，並向使用者展示高度戒備之安全權限授權對話框，嚴重影響用戶留存率與更新體驗。
-- **解法**：預先在 `manifest.json` 宣告 8 大潛在合法候選平台網域（LiTV、WeTV、Bilibili 國際版、Dailymotion、Hulu、Peacock、Paramount+、HBO GO Asia）；`CATCHPLAY+` 已完成驗證並轉正納入 18 大正式平台。
+#### 5.4.1 設計動機與 Chrome MV3 權限規範（靜態精簡 ＋ `optional_host_permissions` 按需授權）
+- **痛點**：Chrome 擴充套件若在版本更新中於靜態 `host_permissions` 新增先前未宣告之 Host，Chrome 會自動停用擴充套件並彈出高警示權限確認框。
+- **v2.14.0 雙層零擴權架構**：
+  1. **靜態預授權層（23 站，只減不增）**：既有 17 站（移除停運之 KKTV）＋ 6 站預授權轉正（LiTV、Bilibili 國際版、Dailymotion、WeTV、Peacock、Paramount+）；同步移除停運／退場之 `kktv.me`、`hbogoasia.*`、`hulu.com`，靜態權限較 `v2.13.0` 更精簡。
+  2. **動態按需授權層（42 站，`optional_host_permissions`）**：全球 9 大區域新增平台統一宣告於 `manifest.json` 之 `optional_host_permissions`（精確 HTTPS Origin，嚴禁 `<all_urls>`）。更新時 **100% 靜默無警告**；當使用者造訪任一按需授權平台開啟 Popup 時，Popup 偵測 `chrome.permissions.contains` 尚未授權即顯示「一鍵啟用此平台同步授權」按鈕，點擊於 User Gesture 內同步調用 `chrome.permissions.request({ origins })`，核准後由 `extension/src/background/modules/dynamicPermissions.ts` 執行 `chrome.scripting.registerContentScripts`（`id: 'syncine-opt-platforms'`、`js: ['content.js']`、`persistAcrossSessions: true`）持久化註冊並立即熱注入當前分頁，無須重新整理網頁即可開始同步。
 
 #### 5.4.2 中央平台登錄表 (`shared/platforms.ts`) 與支援分級規範
-前後端共用 `shared/platforms.ts` 單一真理來源（後端透過同步檢查確保 `server/src/shared/platforms.ts` 與根目錄 `shared/platforms.ts` 位元組級完全一致）。每個平台定義須明確標註 `supportTier: 'VERIFIED' | 'BETA'` 與 `accessType: 'FREE' | 'PAID'`：
-- **`enabled: true` 且 `supportTier: 'VERIFIED'`（正式驗證支援，共 7 個）**：原則上必須確認核心播放與同步相容性通過後方可標註為正式驗證支援：
-  - **免費平台（`accessType: 'FREE'`，5 個）**：YouTube、Bilibili、Niconico、Vimeo、Twitch。
-  - **付費／訂閱平台（`accessType: 'PAID'`，2 個）**：Netflix、巴哈姆特動畫瘋。
-- **`enabled: true` 且 `supportTier: 'BETA'`（實驗性支援 Beta，共 11 個）**：Disney+、Prime Video、MyVideo、LINE TV、KKTV、Crunchyroll、遠傳 friDay 影音、Max (HBO)、愛奇藝 iQIYI、Apple TV+、CATCHPLAY+（維持啟用與白名單放行，但於 UI 明確標註 `Beta` 標籤，鼓勵使用者遇相容性異常時回報）。
-- **`enabled: false` 且 `supportTier: 'BETA'`（候選預宣告平台，共 8 個）**：LiTV、WeTV、Bilibili 國際版 (bilibili.tv)、Dailymotion、Hulu、Peacock、Paramount+、HBO GO Asia（已在 Manifest 註冊授權，尚未開放，處於靜默停用狀態）。
-- **`HIGH_RISK_STREAMING_CATALOG` (非官方／高風險影視清單)**：包含 `Anime1.me`、Gimy 劇迷、楓林網等盜版／高風險網站；完全移出 `manifest.json` 靜態授權與正式支援清單，僅在手動啟用隱藏彩蛋且處於當前使用中分頁 (`activeTab`) 時由使用者手動注入通用播放器支援。
-- **單一衍生輔助查詢**：`shared/platforms.ts` 提供 `getVerifiedPlatforms()` 與 `getBetaPlatforms()` 供 UI 與測試套件直接依單一真理來源分組呈現。
+前後端共用 `shared/platforms.ts` 單一真理來源（後端 `server/src/shared/platforms.ts` 與根目錄位元組級同步）。每個平台定義須標註 `supportTier: 'VERIFIED' | 'BETA'`、`accessType: 'FREE' | 'PAID'`、`region: PlatformRegion`（`GLOBAL` / `GREATER_CHINA` / `JAPAN` / `KOREA` / `SEA` / `INDIA` / `ANZ` / `EUROPE` / `LATAM`）與 `permissionMode?: 'STATIC' | 'OPTIONAL'`：
+- **`VERIFIED`（正式驗證支援，共 7 個）**：免費平台（YouTube、Bilibili、Niconico、Vimeo、Twitch）與付費平台（Netflix、巴哈姆特動畫瘋）。
+- **`BETA`（實驗性支援，共 58 個）**：涵蓋 16 個靜態預授權平台與 42 個按需動態授權全球平台；Popup 展開清單提供區域快速篩選膠囊與限高捲動網格，確保 380px 寬度清晰好讀。
+- **`HIGH_RISK_STREAMING_CATALOG` (非官方／高風險影視清單)**：包含 `Anime1.me`、Gimy 劇迷、楓林網等盜版／高風險網站；完全移出 `manifest.json` 靜態與可選授權清單，僅在手動啟用隱藏彩蛋且處於 `activeTab` 時供測試使用。
+- **單一衍生輔助查詢**：`shared/platforms.ts` 提供 `getActivePlatforms()`、`getVerifiedPlatforms()`、`getBetaPlatforms()`、`getOptionalPlatforms()` 與 `getPlatformOptionalOrigins(id)`。
 
 #### 5.4.3 執行期零負載提早返回與 SPA 首頁導航相容 (Zero-Overhead Early Bailout)
 Content Script 注入目標網頁頂層時，以網域級啟用守衛 `isPlatformDomainActive` 搭配路徑級守衛 `isPlatformActive` 控制生命週期：
@@ -773,23 +797,34 @@ export interface NavigateToRoomVideoRes {
 
 ---
 
-## 10. 長期主要功能規劃 (Long-Term Roadmap)
+## 10. 系統演進路線圖與多語系規格 (v2.14.0 → v3.0.0 Roadmap & i18n)
 
-以下項目列為系統長期演進之主要功能路線圖：
+### 10.1 Syncine v2.14.0 → v3.0.0 分階段演進路線圖 (M0 ~ M4)
 
-### 10.1 預授權候選串流平台專屬適配器逐步開放 (Staged Platform Adapters)
-* **目標方向**：現行版本已完成前後端共用契約（`shared/`）、宣告式中央平台註冊表及模組化播放器適配器（`VideoPlatformAdapter`）；後續將針對已完成 Manifest 權限預授權之 8 大候選串流平台逐步驗證並啟用對應適配器。
-* **技術要點**：針對各平台相異的播放器 DOM 結構、SPA 換集路由機制與自適應串流防禦（防跳幀、防廣告干擾）擴充 `extension/src/content/adapters/` 模組。
+| 里程碑 | 目標版本 | 核心交付範疇 | 狀態 |
+| :--- | :--- | :--- | :--- |
+| **M0** | `v2.13.0` | 18 大平台、`IRoomTransport` + `RoomCoordinator` 傳輸／業務層完全解耦、5 站實網雙瀏覽器 E2E、零擴權靜默更新 | ✅ 已發布 (`main`) |
+| **M1** | `v2.14.0` | **終極全球 9 大區域 65 正版平台總表（移除 5 退役／退場平台、零擴權 `optional_host_permissions` 按需授權架構）**、**跨平台廣告保護 v2（含廣告後自動回拉）**、**韓文 (`ko-KR`) 完整在地化（5 語系）**、**v3.0.0 路線圖定版** | 🟡 進行中（本版本） |
+| **M2** | `v3.0.0-alpha` | 將 `main (v2.14.0)` 併入既有驗證分支 `feature/v3.0.0-experimental`（對齊 [ADR-0001](docs/adr/ADR-0001-v3-p2p-local-streaming-sidepanel-theme.md)）；解開低衝突交集檔；補齊 `ko-KR.ts` 之 v3 主題／Side Panel／本地放映室翻譯；校正分區清單與按需授權按鈕之淺色／5 色系主題色票；補齊規格第 14.3(5) 節 `LocalStreamDataMessage` 缺失之 5 個 MSE 聯合型別（消滅規格漂移） | ⚪ M1 完成後執行 |
+| **M3** | `v3.0.0-beta` | **本地放映室實戰壓測與 E2E**：(1) 1 Host + 2~5 Guests 之模式 1（`MEDIA_STREAM` 動態碼率/解析度）與模式 2A（`BUFFERED_STREAM` 純 JS `mp4box` 25s/15s 滑動緩衝＋30s 回收＋關鍵幀 Seek）雙瀏覽器實檔 E2E；(2) MP4 / WebM / AC3 / MKV 編碼相容與降級矩陣驗證；(3) 自架 TURN 憑證零洩漏與 OPFS 離房徹底清理資安稽核 | ⚪ 規劃中 |
+| **M4** | `v3.0.0` GA | 合併 `main`、全套自動化測試＋v3 模組測試＋實網 E2E＋`scan_secrets.js` 零缺陷驗收、產出 `syncine-extension-v3.0.0.zip`（`"sidePanel"` ＋ `"optional_host_permissions"` 雙零停用警告）正式上架發布 | ⚪ 規劃中 |
 
-### 10.2 本地影片 P2P 串流播放 (Local Video P2P Streaming)
-* **需求定位**：允許房主選取本機硬碟中的私有影片檔案（`.mp4`, `.mkv`），免上傳第三方雲端，直接端對端串流給好友同步觀看。
-* **技術方案**：利用 WebRTC DataChannel 進行二進位分塊傳輸（File Chunking）或 WebTorrent 技術，結合 MediaSource Extensions (MSE) API 於觀眾端瀏覽器動態解碼組裝播放，落實極致隱私與零伺服器頻寬負載。
+### 10.2 Syncine 3.0.0 核心架構藍圖（對應驗證分支 `feature/v3.0.0-experimental`）
+* **雙模式 P2P 本地放映室 (`src/theater/index.html`、`P2P-LS:<RoomID>`)**：
+  - 完全獨立於 2.x `Offscreen Document` 與 `WEB_SYNC` 房間，嚴禁本地影音流降級至官方 Fly.io 中繼伺服器（對稱型 NAT 僅支援進階自填自架 TURN 憑證，僅存本機不入日誌）。
+  - **模式 1 (`MEDIA_STREAM` 畫面串流)**：`video.captureStream()` / `getDisplayMedia()` 星狀推送，支援動態碼率（`2.5 / 5 / 8 Mbps`）與解析度調整（`720p / 1080p`）、`replaceTrack()` 無縫換片與 AC3/DTS 無聲編碼自動提示。
+  - **模式 2 (`FILE_TRANSFER` 原畫質直傳)**：預設 **2A (`BUFFERED_STREAM`)** 以本地打包純 JS `mp4box`（零 WASM/eval）進行 fMP4 增量分段與 25s/15s 信用額度滑動緩衝＋30s 已播回收＋關鍵幀隨機 Seek；保留 **2B (`FULL_DOWNLOAD`)** 64KB `RTCDataChannel` 背壓寫入 OPFS 磁碟沙盒（離房自動清空）。
+  - **外掛字幕分離傳輸與向量渲染**：純 TS 解析 `.srt`/`.vtt`/`.ass`/`.ssa`（防 XSS），透過 `DataChannel` 傳送結構化 Cue 與 200ms 時間軸同步，觀眾端可獨立調整字級、透明度、偏移與開關。
+* **Chrome Side Panel 右側常駐面板 (`src/sidepanel/index.html`)**：宣告零警告 `"sidePanel"` 權限，整合「網頁同步」與「P2P 本地放映室」雙分頁，徹底解決選檔失焦銷毀問題並支援 Popup ⇄ Side Panel 一鍵切換。
+* **系統跟隨 5 色系多主題系統 (`src/theme/`)**：支援 `system / light / dark`（預設跟隨作業系統）與 5 組色票（`emerald`、`ocean`、`violet`、`rose`、`amber`），Popup / Side Panel / Theater 透過 `chrome.storage.onChanged` 即時連動換色。
+*(註：3.0.0 完整 TypeScript 協定契約保留於驗證分支第 14 章，於 M2 合併時無縫接軌。)*
 
-### 10.3 多語系介面支援 (Internationalization / i18n - 已實裝)
+### 10.3 多語系介面支援 (Internationalization / i18n - 5 國語系已實裝)
 * **需求定位**：擴展國際化社群，支援多國語言介面與全球影音同映社群。
 * **技術方案**：
-  * **支援語系**：繁體中文 (`zh-TW`)、English (`en-US`)、日本語 (`ja-JP`)、简体中文 (`zh-CN`) 四國語系。
-  * **智慧自動偵測**：透過 `chrome.i18n.getUILanguage()` 與 `navigator.language` 優先判定瀏覽器語系自動載入；支援 `chrome.storage.sync` 跨裝置持久化偏好。
+  * **支援語系**：繁體中文 (`zh-TW`)、English (`en-US`)、日本語 (`ja-JP`)、简体中文 (`zh-CN`)、**한국어 (`ko-KR`)** 五國語系。
+  * **智慧自動偵測**：透過 `chrome.i18n.getUILanguage()` 與 `navigator.language` 優先判定瀏覽器語系自動載入（`ja* → ja-JP`、`ko* → ko-KR`、`zh-TW/HK/MO/Hant → zh-TW`、`zh* → zh-CN`、其餘 → `en-US`）；支援 `chrome.storage.sync` 跨裝置持久化偏好。
+  * **參數化平台連線模板**：除保留既有多語系鍵以維持向下相容外，導入 `tabStatus.platformConnected(name)` 與動態計數標題，支援全數 65 站零樣板膨脹顯示。
   * **前後端解耦 ReturnCode 機制**：後端、Background Service Worker 與 Offscreen 通道全面以標準化 ReturnCode 溝通，杜絕硬編碼中文回傳字串。全域標準代碼定義如下：
     - 通用狀態：`SUCCESS`、`ERR_UNKNOWN`
     - 房間生命週期：`ERR_ROOM_NOT_FOUND`、`ERR_ROOM_FULL`、`ERR_ROOM_CLOSED`、`ERR_INVALID_CODE`
@@ -798,7 +833,7 @@ export interface NavigateToRoomVideoRes {
     - WebRTC P2P 連線：`ERR_P2P_SIGNAL_FAILED`、`ERR_P2P_TIMEOUT`、`ERR_P2P_CONNECTION_LOST`
     - 安全防護：`ERR_UNAUTHORIZED_URL`
   * **去硬編碼展示原則**：入房審核申請之預設稱謂由 UI 層函式 `defaultGuestName(id)` 依用戶目前語系動態渲染，通道僅傳遞使用者 ID 或代碼。
-  * **Chrome 原生 MV3 本地化**：於 `public/_locales/` 建置各語系 `messages.json`，支援 Chrome 擴充商店與管理清單原生多語系展示。
+  * **Chrome 原生 MV3 本地化**：於 `public/_locales/` 建置五語系（`zh_TW` / `en` / `ja` / `zh_CN` / `ko`）`messages.json`，支援 Chrome 擴充商店與管理清單原生多語系展示。
   * **Chrome Web Store 關鍵字堆砌合規防線（Anti-Keyword Stuffing Policy）**：
     - 商店摘要（`public/_locales/*/messages.json` 之 `appDesc`）與商店長說明（Store Description）僅可自然舉例 **最多 3 個代表性平台**（如 `YouTube`、`Netflix`、`Bilibili`），且 `appDesc` 字數嚴格限制 `<= 132` 字元。
     - 嚴禁於 `appDesc` 或商店說明中以逗號或項目符號條列完整平台品牌清單，其餘支援平台一律引導使用者參閱官方 GitHub `README.md` 或擴充套件內建清單，並由 `test_i18n_suite.mjs` 自動化統計攔截（`appDesc` 內出現之平台品牌數量不得超過 3 個）。

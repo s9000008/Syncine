@@ -456,11 +456,11 @@ async function runAllTests() {
     const expectedVerifiedIds = ['bilibili', 'gamer', 'netflix', 'niconico', 'twitch', 'vimeo', 'youtube'];
     const betaPlatforms = getBetaPlatforms();
     assert(
-      activePlatforms.length === 18 &&
+      activePlatforms.length === 65 &&
         verifiedIds.length === 7 &&
         JSON.stringify(verifiedIds) === JSON.stringify(expectedVerifiedIds) &&
-        betaPlatforms.length === 11,
-      'PLATFORM_REGISTRY 支援分級正確區分 7 個正式驗證 (VERIFIED) 與 11 個實驗性 (BETA) 平台'
+        betaPlatforms.length === 58,
+      'PLATFORM_REGISTRY 支援分級正確區分 7 個正式驗證 (VERIFIED) 與 58 個實驗性 (BETA) 平台 (共 65 站)'
     );
 
     // 規格 4.2.3：中繼伺服器防乒乓震盪權威單調定序 (applySyncSequence & validateSyncData.seq)
@@ -605,10 +605,21 @@ async function runAllTests() {
         'CATCHPLAY+ 完整保留 /tw/ 區域路徑前綴'
       );
       assert(
-        getVideoIdentifier('https://www.kktv.me/play/01000-123_ep1') === 'kktv:01000-123_ep1' &&
-          getCanonicalVideoUrl('https://www.kktv.me/play/01000-123_ep1?from=web') === 'https://www.kktv.me/play/01000-123_ep1' &&
-          isServerUrlAllowed('https://www.kktv.me/play/01000-123_ep1') === true,
-        'KKTV 完整支援含 - / _ 之劇集 ID 不靜默截斷'
+        isServerUrlAllowed('https://www.kktv.me/play/01000-123_ep1') === false &&
+          isServerUrlAllowed('https://www.hbogoasia.tw/play/12345') === false &&
+          isServerUrlAllowed('https://www.hulu.com/watch/12345') === false,
+        '已停運／退場之 KKTV、HBO GO Asia 與獨立版 Hulu 均已自伺服器白名單徹底移除'
+      );
+      assert(
+        isServerUrlAllowed('https://v.youku.com/v_show/id_XNTk4NzY1NDMyMA==.html') === true &&
+          isServerUrlAllowed('https://chzzk.naver.com/live/75cbf189b3bb8f9f687d1aca0d0a38ed') === true &&
+          isServerUrlAllowed('https://abema.tv/video/episode/26-149_s1_p1') === true &&
+          isServerUrlAllowed('https://www.viu.com/ott/sg/en/vod/2345678/Drama') === true &&
+          isServerUrlAllowed('https://www.jiohotstar.com/in/shows/sample/123456/watch') === true &&
+          isServerUrlAllowed('https://www.bbc.co.uk/iplayer/episode/m001abc2/sample') === true &&
+          isServerUrlAllowed('https://globoplay.globo.com/v/12345678/') === true &&
+          isServerUrlAllowed('https://play.stan.com.au/programs/1234567/play') === true,
+        'v2.14.0 全球 9 大區域平台伺服器白名單均正確放行'
       );
       for (const sysPath of ['downloads', 'wallet', 'subscriptions', 'inventory', 'drops', 'moderator']) {
         const twitchSysUrl = `https://www.twitch.tv/${sysPath}`;

@@ -13,6 +13,68 @@ export function isAdVideoElement(v: HTMLVideoElement): boolean {
   }
 }
 
+function isElementVisiblyRendered(el: Element | null): boolean {
+  if (!el) return false;
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.offsetWidth <= 0 || htmlEl.offsetHeight <= 0) return false;
+  try {
+    const style = window.getComputedStyle(htmlEl);
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * 規格 4.2.4：跨平台防誤判可見廣告偵測器
+ * 1. 若獨立廣告容器內存在正在播放且可見之廣告 <video>，判定為廣告中。
+ * 2. 若明確可見之廣告倒數／跳過／標籤指示器存在且呈現於畫面，判定為廣告中。
+ * 3. 若僅偵測到播放器根節點殘留 vjs-ad-playing 類名但主正片 <video> 已載入且正常播放中，則不誤判（防追蹤防護攔截廣告後卡死）。
+ */
+export function detectVisibleAdPlaying(
+  adContainerSelector?: string,
+  adIndicatorSelector?: string,
+  mainVideoSelector?: string
+): boolean {
+  try {
+    if (adContainerSelector) {
+      const adContainers = document.querySelectorAll(adContainerSelector);
+      for (let i = 0; i < adContainers.length; i++) {
+        const container = adContainers[i];
+        const adVideo = (
+          container.tagName === 'VIDEO' ? container : container.querySelector('video')
+        ) as HTMLVideoElement | null;
+        if (adVideo && !adVideo.paused && isElementVisiblyRendered(adVideo)) {
+          return true;
+        }
+      }
+    }
+
+    if (adIndicatorSelector) {
+      const indicators = document.querySelectorAll(adIndicatorSelector);
+      for (let i = 0; i < indicators.length; i++) {
+        const indicator = indicators[i];
+        if (!isElementVisiblyRendered(indicator)) continue;
+        // 針對播放器根節點 .vjs-ad-playing 等狀態類名，若主正片已正常播放且具來源則防誤判
+        if (indicator.classList.contains('vjs-ad-playing') && mainVideoSelector) {
+          const mainVideo = document.querySelector(mainVideoSelector) as HTMLVideoElement | null;
+          const isMainPlaying = Boolean(
+            mainVideo &&
+              !mainVideo.paused &&
+              mainVideo.readyState >= 2 &&
+              Boolean(mainVideo.currentSrc || mainVideo.getAttribute('src'))
+          );
+          if (isMainPlaying) continue;
+        }
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 /**
  * 支援穿透開放式 Shadow DOM (Open ShadowRoot) 之單一選擇器查詢 (供 Disney+ / Apple TV+ 選集與按鈕偵測)
  */

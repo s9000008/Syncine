@@ -2,6 +2,7 @@ import { SupportedLanguage } from './schema';
 import { zhTW } from './zh-TW';
 import { enUS } from './en-US';
 import { jaJP } from './ja-JP';
+import { koKR } from './ko-KR';
 import { zhCN } from './zh-CN';
 import { detectBrowserLanguage } from './detector';
 import { ReturnCode, LEGACY_STRING_TO_CODE } from './returnCodes';
@@ -10,6 +11,7 @@ const DICTIONARIES = {
   'zh-TW': zhTW,
   'en-US': enUS,
   'ja-JP': jaJP,
+  'ko-KR': koKR,
   'zh-CN': zhCN,
 };
 

@@ -1,0 +1,14 @@
+{
+  "appName": {
+    "message": "Syncine (同映) - 원격 영상 동기화 재생 (Watch Party)",
+    "description": "확장 프로그램 이름"
+  },
+  "appDesc": {
+    "message": "실시간 원격 영상 동시 시청 확장 프로그램(Watch Party). YouTube, Netflix, Bilibili 등 주요 스트리밍 플랫폼을 친구와 원클릭으로 동기화해 함께 감상하세요.",
+    "description": "확장 프로그램 설명"
+  },
+  "actionTitle": {
+    "message": "Syncine (同映) 제어판",
+    "description": "툴바 아이콘 제목"
+  }
+}

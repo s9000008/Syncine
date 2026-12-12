@@ -40,6 +40,11 @@ import { RelayTransport, initSocketConnection } from './modules/socketClient';
 import { P2PTransport } from './modules/p2pTransport';
 import { RoomCoordinator } from './modules/roomCoordinator';
 import { clearPlaylistIntent, getValidPlaylistIntent, savePlaylistIntent } from './modules/playlistIntent';
+import {
+  handleOptionalPermissionGranted,
+  hasOptionalPermissionForUrl,
+  syncRegisteredOptionalScripts
+} from './modules/dynamicPermissions';
 
 // 規格 5.1 安全白名單單一真理來源 (由 platforms.ts 統一維護並轉匯出供相容性引用)
 export { HOST_WHITELIST };
@@ -76,6 +81,7 @@ const hydrateBackgroundSession = () =>
 
 // Service Worker 啟動時立即觸發非阻塞還原、保活監聽初始化與已開啟分頁之腳本自癒檢查
 hydrateBackgroundSession().then(() => {
+  void syncRegisteredOptionalScripts();
   reinjectExistingVideoTabs();
 });
 setTransportHealthCheckHandler((room, now) => roomCoordinator.handleKeepAliveHealthCheck(room, now));
@@ -95,6 +101,7 @@ initKeepAliveListeners(hydrateBackgroundSession);
 if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
     hydrateBackgroundSession().then(() => {
+      void syncRegisteredOptionalScripts();
       reinjectExistingVideoTabs();
     });
   });
@@ -104,6 +111,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
 if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     console.log('[Background] 瀏覽器冷啟動，清除任何舊工作階段殘留');
+    void syncRegisteredOptionalScripts();
     void roomCoordinator.leaveRoom(false, false);
   });
 }
@@ -445,6 +453,21 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
               sendResponse({ success: true, data: report });
             });
         });
+        return true;
+      }
+
+      case 'BG_CHECK_OPTIONAL_PERMISSION': {
+        const targetUrl = typeof payload?.url === 'string' ? payload.url : '';
+        hasOptionalPermissionForUrl(targetUrl)
+          .then((result) => sendResponse({ success: true, ...result }))
+          .catch(() => sendResponse({ success: false, required: false, granted: false, origins: [] }));
+        return true;
+      }
+
+      case 'BG_OPTIONAL_PERMISSION_GRANTED': {
+        handleOptionalPermissionGranted(payload?.platformId, payload?.tabId, payload?.tabUrl)
+          .then((result) => sendResponse(result))
+          .catch(() => sendResponse({ success: false, registeredCount: 0 }));
         return true;
       }
 
