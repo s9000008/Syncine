@@ -140,7 +140,164 @@ async function runHeadlessUserPersonaTests() {
     await offlineProbePage.close();
     assert(
       offlineState.health === 'OFFLINE' && offlineState.hasSwitchBtn && switchedMode === 'DEFAULT',
-      `[P2P Health E2E] 信令伺服器異常 (503) 自動轉為 OFFLINE 並支援一鍵切換至官方中繼模式 (mode=${switchedMode})`
+      `[P2P Health E2E] 信令伺服器異常 (503) 自動轉為 OFFLINE 並支援一鍵切換至伺服器同步模式 (mode=${switchedMode})`
+    );
+
+    // 1.2b 驗證自架主機「測試連線」按鈕僅於建房頁籤顯示，並具備 15 秒冷卻防呆與持久化保護
+    const customTestPage = await browserA.newPage();
+    await customTestPage.setRequestInterception(true);
+    customTestPage.on('request', (req) => {
+      if (req.url() === 'http://127.0.0.1:18080/health') {
+        req.respond({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'access-control-allow-origin': '*' },
+          body: JSON.stringify({ status: 'ok', service: 'Syncine Socket Server' })
+        });
+      } else if (req.url() === 'http://127.0.0.1:18081/health') {
+        req.respond({
+          status: 503,
+          contentType: 'text/plain',
+          headers: { 'access-control-allow-origin': '*' },
+          body: 'Unavailable'
+        });
+      } else {
+        req.continue();
+      }
+    });
+    await customTestPage.goto(`chrome-extension://${extIdA}/src/popup/index.html`, { waitUntil: 'domcontentloaded' });
+    await customTestPage.waitForSelector('select', { timeout: 5000 });
+    await customTestPage.evaluate(
+      () => new Promise((r) => chrome.storage.local.remove(['syncine_custom_ip_test_cooldown_until'], r))
+    );
+
+    // 先驗證「加入房間」頁籤切換至 CUSTOM_IP 不顯示測試連線按鈕
+    await customTestPage.evaluate(() => {
+      const modeSel = Array.from(document.querySelectorAll('select')).find((s) =>
+        Array.from(s.options).some((o) => o.value === 'CUSTOM_IP')
+      );
+      if (modeSel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(modeSel, 'CUSTOM_IP');
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    const hasBtnOnJoinTab = await customTestPage.evaluate(() =>
+      Boolean(document.querySelector('[data-testid="custom-ip-test-btn"]'))
+    );
+    assert(!hasBtnOnJoinTab, '[Custom IP Test E2E] 「加入房間」頁籤不顯示自架伺服器測試連線按鈕');
+
+    // 切換至「建立房間」頁籤，確認按鈕存在
+    await customTestPage.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('button'));
+      const createBtn = btns.find((b) => b.textContent && (b.textContent.includes('建立房間') || b.textContent.includes('Create Room')));
+      if (createBtn) createBtn.click();
+    });
+    await customTestPage.waitForSelector('[data-testid="custom-ip-test-btn"]', { timeout: 4000 });
+
+    // 驗證輸入危險協定不消耗 15 秒冷卻並顯示 INVALID 提示
+    await customTestPage.type('[data-testid="custom-server-url-input"]', 'javascript:alert(1)');
+    await customTestPage.click('[data-testid="custom-ip-test-btn"]');
+    await new Promise((r) => setTimeout(r, 120));
+    const invalidCheck = await customTestPage.evaluate(() => ({
+      status: document.querySelector('[data-testid="custom-ip-test-status"]')?.getAttribute('data-status'),
+      disabled: Boolean(document.querySelector('[data-testid="custom-ip-test-btn"]')?.disabled)
+    }));
+    assert(
+      invalidCheck.status === 'INVALID' && !invalidCheck.disabled,
+      '[Custom IP Test E2E] 無效/危險網址顯示 INVALID 提示且不消耗 15 秒冷卻時間'
+    );
+
+    // 測試可達目標伺服器 → ONLINE + 進入 15 秒冷卻鎖定
+    await customTestPage.evaluate(() => {
+      const input = document.querySelector('[data-testid="custom-server-url-input"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, '127.0.0.1:18080');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await customTestPage.click('[data-testid="custom-ip-test-btn"]');
+    await customTestPage.waitForSelector('[data-testid="custom-ip-test-status"][data-status="ONLINE"]', { timeout: 4000 });
+    const onlineCheck = await customTestPage.evaluate(() => {
+      const btn = document.querySelector('[data-testid="custom-ip-test-btn"]');
+      const statusEl = document.querySelector('[data-testid="custom-ip-test-status"]');
+      return {
+        status: statusEl?.getAttribute('data-status'),
+        disabled: Boolean(btn?.disabled),
+        btnText: btn?.textContent?.trim() || ''
+      };
+    });
+    assert(
+      onlineCheck.status === 'ONLINE' && onlineCheck.disabled && /1[3-5]s/.test(onlineCheck.btnText),
+      `[Custom IP Test E2E] 目標伺服器正常回應時顯示 ONLINE 並啟動 15 秒冷卻倒數 (${onlineCheck.btnText})`
+    );
+
+    // 重新開啟 Popup 確認 15 秒冷卻防呆持久化生效（不可透過重開彈窗繞過）
+    await customTestPage.reload({ waitUntil: 'domcontentloaded' });
+    await customTestPage.waitForSelector('select', { timeout: 5000 });
+    await customTestPage.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('button'));
+      const createBtn = btns.find((b) => b.textContent && (b.textContent.includes('建立房間') || b.textContent.includes('Create Room')));
+      if (createBtn) createBtn.click();
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await customTestPage.evaluate(() => {
+      const modeSel = Array.from(document.querySelectorAll('select')).find((s) =>
+        Array.from(s.options).some((o) => o.value === 'CUSTOM_IP')
+      );
+      if (modeSel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(modeSel, 'CUSTOM_IP');
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    await customTestPage.waitForSelector('[data-testid="custom-ip-test-btn"]', { timeout: 4000 });
+    const persistedCooldown = await customTestPage.evaluate(() => {
+      const btn = document.querySelector('[data-testid="custom-ip-test-btn"]');
+      return { disabled: Boolean(btn?.disabled), btnText: btn?.textContent?.trim() || '' };
+    });
+    assert(
+      persistedCooldown.disabled && /\d+s/.test(persistedCooldown.btnText),
+      `[Custom IP Test E2E] 重開 Popup 後仍維持 15 秒冷卻鎖定，杜絕繞過防呆 (${persistedCooldown.btnText})`
+    );
+
+    // 清除冷卻後測試不可達目標 (503) → OFFLINE + 啟動冷卻
+    await customTestPage.evaluate(
+      () => new Promise((r) => chrome.storage.local.remove(['syncine_custom_ip_test_cooldown_until'], r))
+    );
+    await customTestPage.reload({ waitUntil: 'domcontentloaded' });
+    await customTestPage.waitForSelector('select', { timeout: 5000 });
+    await customTestPage.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('button'));
+      const createBtn = btns.find((b) => b.textContent && (b.textContent.includes('建立房間') || b.textContent.includes('Create Room')));
+      if (createBtn) createBtn.click();
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await customTestPage.evaluate(() => {
+      const modeSel = Array.from(document.querySelectorAll('select')).find((s) =>
+        Array.from(s.options).some((o) => o.value === 'CUSTOM_IP')
+      );
+      if (modeSel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(modeSel, 'CUSTOM_IP');
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    await customTestPage.waitForSelector('[data-testid="custom-server-url-input"]', { timeout: 4000 });
+    await customTestPage.type('[data-testid="custom-server-url-input"]', 'http://127.0.0.1:18081');
+    await customTestPage.click('[data-testid="custom-ip-test-btn"]');
+    await customTestPage.waitForSelector('[data-testid="custom-ip-test-status"][data-status="OFFLINE"]', { timeout: 4000 });
+    const offlineCustomCheck = await customTestPage.evaluate(() => ({
+      status: document.querySelector('[data-testid="custom-ip-test-status"]')?.getAttribute('data-status'),
+      disabled: Boolean(document.querySelector('[data-testid="custom-ip-test-btn"]')?.disabled)
+    }));
+    await customTestPage.evaluate(
+      () => new Promise((r) => chrome.storage.local.remove(['syncine_custom_ip_test_cooldown_until'], r))
+    );
+    await customTestPage.close();
+    assert(
+      offlineCustomCheck.status === 'OFFLINE' && offlineCustomCheck.disabled,
+      '[Custom IP Test E2E] 無法連線目標伺服器 (503) 顯示 OFFLINE 並同樣啟動 15 秒冷卻防呆'
     );
 
     // 1.3 驗證版本號游標懸停提示與主要支援網站清單展開面板，再三連擊解鎖通用模式

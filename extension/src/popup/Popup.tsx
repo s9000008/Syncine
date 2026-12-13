@@ -23,6 +23,12 @@ import { DEFAULT_SERVER_URL, P2P_SIGNALING_HEALTH_URL } from '../config';
 import { useTranslation } from '../locales';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { parseConnectionCode } from '../utils/connectionParser';
+import {
+  CUSTOM_IP_TEST_COOLDOWN_MS,
+  CUSTOM_IP_TEST_COOLDOWN_STORAGE_KEY,
+  CUSTOM_IP_TEST_TIMEOUT_MS,
+  normalizeCustomServerUrl
+} from '../utils/customServerUrl';
 import { CHROME_STORE_URL, PLATFORM_TAB_STATUS_KEY_MAP } from './constants';
 import { TabStatusBanner } from './components/TabStatusBanner';
 import { DiagnosticActions } from './components/DiagnosticActions';
@@ -69,6 +75,12 @@ export default function Popup() {
   const [serverHealth, setServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
   const [p2pServerHealth, setP2pServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
   const [p2pHealthProbeSeq, setP2pHealthProbeSeq] = useState<number>(0);
+  const [customIpTestState, setCustomIpTestState] = useState<{
+    status: 'IDLE' | 'CHECKING' | 'ONLINE' | 'OFFLINE' | 'INVALID';
+    latencyMs?: number;
+  }>({ status: 'IDLE' });
+  const [customIpCooldownUntil, setCustomIpCooldownUntil] = useState<number>(0);
+  const [customIpCooldownSec, setCustomIpCooldownSec] = useState<number>(0);
   const [candidatesUnlocked, setCandidatesUnlocked] = useState<boolean>(false);
   const [defaultAllowGuestControl, setDefaultAllowGuestControl] = useState<boolean>(false);
   const [syncTabStatus, setSyncTabStatus] = useState<'IDLE' | 'SYNCING' | 'SUCCESS'>('IDLE');
@@ -81,17 +93,28 @@ export default function Popup() {
   const versionClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unlockToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncTabCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const customIpTestAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
-      chrome.storage.local.get(['syncine_unlock_candidates', 'syncine_default_allow_guest_control'], (res) => {
-        if (res && typeof res.syncine_unlock_candidates === 'boolean') {
-          setCandidatesUnlocked(res.syncine_unlock_candidates);
+      chrome.storage.local.get(
+        ['syncine_unlock_candidates', 'syncine_default_allow_guest_control', CUSTOM_IP_TEST_COOLDOWN_STORAGE_KEY],
+        (res) => {
+          if (res && typeof res.syncine_unlock_candidates === 'boolean') {
+            setCandidatesUnlocked(res.syncine_unlock_candidates);
+          }
+          if (res && typeof res.syncine_default_allow_guest_control === 'boolean') {
+            setDefaultAllowGuestControl(res.syncine_default_allow_guest_control);
+          }
+          const storedUntil = Number(res?.[CUSTOM_IP_TEST_COOLDOWN_STORAGE_KEY]);
+          const now = Date.now();
+          if (Number.isFinite(storedUntil) && storedUntil > now) {
+            const clampedUntil = Math.min(storedUntil, now + CUSTOM_IP_TEST_COOLDOWN_MS);
+            setCustomIpCooldownUntil(clampedUntil);
+            setCustomIpCooldownSec(Math.ceil((clampedUntil - now) / 1000));
+          }
         }
-        if (res && typeof res.syncine_default_allow_guest_control === 'boolean') {
-          setDefaultAllowGuestControl(res.syncine_default_allow_guest_control);
-        }
-      });
+      );
     }
     if (typeof chrome !== 'undefined' && chrome?.storage?.onChanged) {
       const listener = (changes: any, area: string) => {
@@ -223,6 +246,37 @@ export default function Popup() {
       controller.abort();
     };
   }, [connectionMode, isInRoom, p2pHealthProbeSeq]);
+
+  // 自架伺服器「測試連線」15 秒冷卻防呆倒數計時器
+  useEffect(() => {
+    const updateRemaining = () => {
+      const remainingMs = customIpCooldownUntil - Date.now();
+      if (remainingMs <= 0) {
+        setCustomIpCooldownSec(0);
+        return false;
+      }
+      setCustomIpCooldownSec(Math.ceil(remainingMs / 1000));
+      return true;
+    };
+
+    if (!updateRemaining()) return;
+    const timer = setInterval(() => {
+      if (!updateRemaining()) {
+        clearInterval(timer);
+      }
+    }, 250);
+
+    return () => clearInterval(timer);
+  }, [customIpCooldownUntil]);
+
+  // 元件卸載或離開建房自架模式時安全中止進行中之測試連線探測
+  useEffect(() => {
+    return () => {
+      const controller = customIpTestAbortRef.current;
+      customIpTestAbortRef.current = null;
+      controller?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     chrome.tabs?.query?.({ active: true, currentWindow: true }, (tabs) => {
@@ -465,17 +519,14 @@ export default function Popup() {
 
     let targetServerUrl = DEFAULT_SERVER_URL;
     if (connectionMode === 'CUSTOM_IP') {
-      let input = customServerUrl.trim();
-      if (!input) {
+      const normalized = normalizeCustomServerUrl(customServerUrl);
+      if (!normalized) {
         setLastErrorCode('ERR_CUSTOM_IP_REQUIRED');
         setErrorMessage(translateReturnCode('ERR_CUSTOM_IP_REQUIRED'));
         setLoading(false);
         return;
       }
-      if (!input.startsWith('http://') && !input.startsWith('https://')) {
-        input = (input.includes('localhost') || input.includes('127.0.0.1') ? 'http://' : 'https://') + input;
-      }
-      targetServerUrl = input;
+      targetServerUrl = normalized;
     }
 
     const isValidWebUrl = activeTabUrl && (activeTabUrl.startsWith('http://') || activeTabUrl.startsWith('https://'));
@@ -503,6 +554,81 @@ export default function Popup() {
         }
       }
     );
+  };
+
+  const handleCustomServerUrlChange = (url: string) => {
+    setCustomServerUrl(url);
+    if (customIpTestState.status !== 'IDLE' && customIpTestState.status !== 'CHECKING') {
+      setCustomIpTestState({ status: 'IDLE' });
+    }
+  };
+
+  // 規格 3.2：建房頁籤自架主機「測試連線」探測（驗證 /health 可達性 + 15 秒防呆冷卻）
+  const handleTestCustomServer = async () => {
+    if (customIpTestState.status === 'CHECKING' || Date.now() < customIpCooldownUntil) {
+      return;
+    }
+
+    const normalized = normalizeCustomServerUrl(customServerUrl);
+    if (!normalized) {
+      setCustomIpTestState({ status: 'INVALID' });
+      return;
+    }
+
+    const until = Date.now() + CUSTOM_IP_TEST_COOLDOWN_MS;
+    setCustomIpCooldownUntil(until);
+    setCustomIpCooldownSec(Math.ceil(CUSTOM_IP_TEST_COOLDOWN_MS / 1000));
+    if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+      chrome.storage.local.set({ [CUSTOM_IP_TEST_COOLDOWN_STORAGE_KEY]: until });
+    }
+
+    const prevController = customIpTestAbortRef.current;
+    prevController?.abort();
+
+    const controller = new AbortController();
+    customIpTestAbortRef.current = controller;
+    setCustomIpTestState({ status: 'CHECKING' });
+
+    const startedAt = Date.now();
+    const timeoutId = setTimeout(() => controller.abort(), CUSTOM_IP_TEST_TIMEOUT_MS);
+
+    try {
+      const res = await fetch(`${normalized}/health`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      let reachable = false;
+      if (res.ok) {
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('application/json')) {
+          const data = await res.json().catch(() => null);
+          reachable = Boolean(data && data.status === 'ok');
+        } else if (contentType.includes('text/plain')) {
+          const text = (await res.text().catch(() => '')).trim().toLowerCase();
+          reachable = text === 'ok';
+        } else if (!contentType.includes('text/html')) {
+          reachable = true;
+        }
+      }
+
+      if (customIpTestAbortRef.current === controller) {
+        if (reachable) {
+          setCustomIpTestState({ status: 'ONLINE', latencyMs: Math.max(1, Date.now() - startedAt) });
+        } else {
+          setCustomIpTestState({ status: 'OFFLINE' });
+        }
+      }
+    } catch {
+      if (customIpTestAbortRef.current === controller) {
+        setCustomIpTestState({ status: 'OFFLINE' });
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (customIpTestAbortRef.current === controller) {
+        customIpTestAbortRef.current = null;
+      }
+    }
   };
 
   const handleShareCodeChange = (input: string) => {
@@ -1086,7 +1212,10 @@ export default function Popup() {
             connectionMode={connectionMode}
             onConnectionModeChange={setConnectionMode}
             customServerUrl={customServerUrl}
-            onCustomServerUrlChange={setCustomServerUrl}
+            onCustomServerUrlChange={handleCustomServerUrlChange}
+            customIpTestState={customIpTestState}
+            customIpCooldownSec={customIpCooldownSec}
+            onTestCustomServer={handleTestCustomServer}
             shareCodeInput={shareCodeInput}
             onShareCodeChange={handleShareCodeChange}
             detectedCodeInfo={detectedCodeInfo}

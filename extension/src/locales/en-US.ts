@@ -130,6 +130,12 @@ export const enUS: TranslationSchema = {
       placeholder: 'Enter code (e.g. IP:892301|...)',
       inputHint: 'Supports composite code; auto-connects to host IP.',
       footerLabel: '🌐 Self-Hosted',
+      testConnectionBtn: 'Test',
+      testingBtn: 'Testing...',
+      testCooldownBtn: (seconds: number) => `Wait (${seconds}s)`,
+      testSuccess: (ms: number) => `Server reachable (${ms}ms)`,
+      testFailed: 'Cannot reach target server. Check URL, port, and server status.',
+      testInvalidUrl: 'Enter a valid server URL or IP (e.g. http://192.168.1.100:8080)',
     },
     smartDetection: {
       p2pDetected: 'Mode: ⚡ WebRTC P2P Direct',

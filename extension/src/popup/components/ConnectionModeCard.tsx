@@ -9,6 +9,12 @@ interface ConnectionModeCardProps {
   onConnectionModeChange: (mode: ConnectionMode) => void;
   customServerUrl: string;
   onCustomServerUrlChange: (url: string) => void;
+  customIpTestState?: {
+    status: 'IDLE' | 'CHECKING' | 'ONLINE' | 'OFFLINE' | 'INVALID';
+    latencyMs?: number;
+  };
+  customIpCooldownSec?: number;
+  onTestCustomServer?: () => void;
   shareCodeInput: string;
   onShareCodeChange: (code: string) => void;
   detectedCodeInfo: { detectedType: DetectedShareCodeType; isLegacy: boolean } | null;
@@ -30,6 +36,9 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
   onConnectionModeChange,
   customServerUrl,
   onCustomServerUrlChange,
+  customIpTestState = { status: 'IDLE' },
+  customIpCooldownSec = 0,
+  onTestCustomServer,
   shareCodeInput,
   onShareCodeChange,
   detectedCodeInfo,
@@ -402,13 +411,66 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
               <label className="text-[11px] text-slate-300 block font-medium">
                 {t.connectionModes.customIp.inputLabel}
               </label>
-              <input
-                type="text"
-                placeholder={t.connectionModes.customIp.inputPlaceholder}
-                value={customServerUrl}
-                onChange={(e) => onCustomServerUrlChange(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  data-testid="custom-server-url-input"
+                  placeholder={t.connectionModes.customIp.inputPlaceholder}
+                  value={customServerUrl}
+                  onChange={(e) => onCustomServerUrlChange(e.target.value)}
+                  className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition"
+                />
+                {onTestCustomServer && (
+                  <button
+                    type="button"
+                    data-testid="custom-ip-test-btn"
+                    onClick={onTestCustomServer}
+                    disabled={customIpTestState.status === 'CHECKING' || customIpCooldownSec > 0}
+                    className="flex-shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition flex items-center gap-1 cursor-pointer bg-blue-600/80 hover:bg-blue-500 text-white border-blue-400/40 disabled:bg-slate-800 disabled:text-slate-400 disabled:border-slate-700 disabled:cursor-not-allowed"
+                  >
+                    {customIpTestState.status === 'CHECKING' ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>{t.connectionModes.customIp.testingBtn}</span>
+                      </>
+                    ) : customIpCooldownSec > 0 ? (
+                      <span>{t.connectionModes.customIp.testCooldownBtn(customIpCooldownSec)}</span>
+                    ) : (
+                      <span>{t.connectionModes.customIp.testConnectionBtn}</span>
+                    )}
+                  </button>
+                )}
+              </div>
+              {customIpTestState.status !== 'IDLE' && customIpTestState.status !== 'CHECKING' && (
+                <div
+                  data-testid="custom-ip-test-status"
+                  data-status={customIpTestState.status}
+                  className={`text-[10px] rounded px-2 py-1 border flex items-center gap-1.5 leading-snug ${
+                    customIpTestState.status === 'ONLINE'
+                      ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-300'
+                      : customIpTestState.status === 'INVALID'
+                      ? 'bg-amber-950/50 border-amber-700/50 text-amber-300'
+                      : 'bg-rose-950/50 border-rose-700/50 text-rose-300'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                      customIpTestState.status === 'ONLINE'
+                        ? 'bg-emerald-400'
+                        : customIpTestState.status === 'INVALID'
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                    }`}
+                  ></span>
+                  <span>
+                    {customIpTestState.status === 'ONLINE'
+                      ? t.connectionModes.customIp.testSuccess(customIpTestState.latencyMs ?? 1)
+                      : customIpTestState.status === 'INVALID'
+                      ? t.connectionModes.customIp.testInvalidUrl
+                      : t.connectionModes.customIp.testFailed}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

@@ -949,6 +949,45 @@ assert(
   popupSrc.includes('P2P_SIGNALING_HEALTH_URL') && popupSrc.includes("if (connectionMode !== 'P2P' || isInRoom) return;"),
   'U-04b: Popup.tsx 於 P2P 模式自動探測 PeerJS 信令伺服器健康狀態且房內不重複探測'
 );
+assert(
+  popupSrc.includes('CUSTOM_IP_TEST_COOLDOWN_MS') && popupSrc.includes('CUSTOM_IP_TEST_COOLDOWN_STORAGE_KEY'),
+  'U-04c: Popup.tsx 實作自架主機建房測試連線與 15 秒持久化冷卻防呆'
+);
+
+// U-04d: 自架伺服器網址安全正規化與 15 秒冷卻常數驗證
+const customServerUrlModPath = path.join(__dirname, 'dist_test/customServerUrl.mjs');
+execSync(
+  `npx esbuild "${path.join(__dirname, 'src/utils/customServerUrl.ts')}" --bundle --format=esm --outfile="${customServerUrlModPath}"`,
+  { stdio: 'pipe' }
+);
+const {
+  CUSTOM_IP_TEST_COOLDOWN_MS,
+  normalizeCustomServerUrl
+} = await import(`file://${customServerUrlModPath.replace(/\\/g, '/')}`);
+assert(CUSTOM_IP_TEST_COOLDOWN_MS === 15000, 'U-04d: 自架主機測試連線冷卻常數精確為 15000ms (15秒)');
+assert(
+  normalizeCustomServerUrl('https://syncine.fly.dev/') === 'https://syncine.fly.dev',
+  'U-04d: normalizeCustomServerUrl 去除尾端斜線'
+);
+assert(
+  normalizeCustomServerUrl('192.168.1.100:8080') === 'http://192.168.1.100:8080',
+  'U-04d: normalizeCustomServerUrl 裸 LAN IPv4 自動補上 http://'
+);
+assert(
+  normalizeCustomServerUrl('localhost:8080/?foo=1#bar') === 'http://localhost:8080',
+  'U-04d: normalizeCustomServerUrl 剝除 query/hash 並補上 http://'
+);
+assert(
+  normalizeCustomServerUrl('syncine.myhome.net:8443') === 'https://syncine.myhome.net:8443',
+  'U-04d: normalizeCustomServerUrl 外部網域自動補上 https://'
+);
+assert(
+  normalizeCustomServerUrl('javascript:alert(1)') === null &&
+    normalizeCustomServerUrl('file:///etc/passwd') === null &&
+    normalizeCustomServerUrl('http://user:pass@192.168.1.1:8080') === null &&
+    normalizeCustomServerUrl('   ') === null,
+  'U-04d: normalizeCustomServerUrl 嚴格攔截危險協定、內嵌帳密憑證與空白字串'
+);
 assert(!popupSrc.includes('authuser=0'), 'U-05: CHROME_STORE_URL 移除個人 authuser 與語系尾綴');
 assert(popupSrc.includes('{unlockToast &&'), 'U-03: Popup.tsx 實際渲染彩蛋切換視覺回饋 Toast');
 assert(!popupSrc.includes('t.roomUi.newRoom'), 'U-06: Popup.tsx 移除房內重複之「建立新房間」按鈕');

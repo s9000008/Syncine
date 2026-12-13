@@ -129,6 +129,12 @@ export const zhTW = {
       placeholder: '輸入分享碼 (如 IP:892301|...)',
       inputHint: '支援複合分享碼，若房主使用自架伺服器，套件將自動切換對應 IP。',
       footerLabel: '🌐 自架主機',
+      testConnectionBtn: '測試連線',
+      testingBtn: '測試中...',
+      testCooldownBtn: (seconds: number) => `冷卻中 (${seconds}s)`,
+      testSuccess: (ms: number) => `目標伺服器可連線 (${ms}ms)`,
+      testFailed: '無法連線至目標伺服器，請確認網址、埠號與伺服器狀態',
+      testInvalidUrl: '請先輸入有效的伺服器網址或 IP (如 http://192.168.1.100:8080)',
     },
     smartDetection: {
       p2pDetected: '連線方式：⚡ P2P 直連',

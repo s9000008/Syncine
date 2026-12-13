@@ -130,6 +130,12 @@ export const jaJP: TranslationSchema = {
       placeholder: '共有コード (例: IP:892301|...)',
       inputHint: '複合共有コードに対応。ホストのIPへ自動接続します。',
       footerLabel: '🌐 自宅サーバー',
+      testConnectionBtn: '接続テスト',
+      testingBtn: '確認中...',
+      testCooldownBtn: (seconds: number) => `待機 (${seconds}s)`,
+      testSuccess: (ms: number) => `サーバー接続可能 (${ms}ms)`,
+      testFailed: '対象サーバーに接続できません。URL・ポート・起動状態を確認してください。',
+      testInvalidUrl: '有効なサーバーURLまたはIPを入力してください (例: http://192.168.1.100:8080)',
     },
     smartDetection: {
       p2pDetected: '接続方式：⚡ P2Pダイレクト',

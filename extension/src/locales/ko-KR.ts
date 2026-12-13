@@ -130,6 +130,12 @@ export const koKR: TranslationSchema = {
       placeholder: '공유 코드 (예: IP:892301|...)',
       inputHint: '복합 공유 코드를 지원하며, 방장의 자체 서버 주소로 자동 전환됩니다.',
       footerLabel: '🌐 자체 서버',
+      testConnectionBtn: '연결 테스트',
+      testingBtn: '테스트 중...',
+      testCooldownBtn: (seconds: number) => `대기 (${seconds}s)`,
+      testSuccess: (ms: number) => `서버 연결 가능 (${ms}ms)`,
+      testFailed: '대상 서버에 연결할 수 없습니다. URL, 포트 및 서버 상태를 확인하세요.',
+      testInvalidUrl: '유효한 서버 URL 또는 IP를 입력하세요 (예: http://192.168.1.100:8080)',
     },
     smartDetection: {
       p2pDetected: '연결 방식: ⚡ P2P 직연결',

@@ -130,6 +130,12 @@ export const zhCN: TranslationSchema = {
       placeholder: '输入分享码 (如 IP:892301|...)',
       inputHint: '支持复合分享码，若房主使用自建服务器，扩展将自动切换对应 IP。',
       footerLabel: '🌐 自建主机',
+      testConnectionBtn: '测试连接',
+      testingBtn: '测试中...',
+      testCooldownBtn: (seconds: number) => `冷却中 (${seconds}s)`,
+      testSuccess: (ms: number) => `目标服务器可连接 (${ms}ms)`,
+      testFailed: '无法连接至目标服务器，请确认网址、端口与服务器状态',
+      testInvalidUrl: '请先输入有效的服务器网址或 IP (如 http://192.168.1.100:8080)',
     },
     smartDetection: {
       p2pDetected: '连接方式：⚡ P2P 直连',
