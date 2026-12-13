@@ -92,7 +92,7 @@ export const zhCN: TranslationSchema = {
       selectOptionJoin: '纯端到端直连 (WebRTC P2P)',
       cardTitle: 'WebRTC P2P 统一邀请码直连',
       cardBadge: '不设人数上限',
-      description: '同一组邀请码可发送给多位好友直接申请加入，房主收到通知后一键审核，全房即可通过加密星状拓扑低延迟直连！',
+      description: '同一组邀请码可分享给多位好友一起申请加入，房主收到通知后点一下允许，大家就能流畅同步看片！',
       fallbackHint: '提示：若因严格防火墙或网络限制导致 P2P 连接失败，可切换为“服务器同步模式”。',
       joinFeedback: '连接模式: P2P',
       placeholder: '输入邀请码 (如 P2P:892301)',

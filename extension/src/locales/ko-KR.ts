@@ -92,7 +92,7 @@ export const koKR: TranslationSchema = {
       selectOptionJoin: 'P2P 직접 연결 (WebRTC)',
       cardTitle: 'WebRTC P2P 통합 초대 코드 직연결',
       cardBadge: '인원 제한 없음',
-      description: '하나의 초대 코드를 여러 친구에게 공유할 수 있습니다. 방장이 원클릭 승인하면 암호화된 저지연 P2P로 즉시 동기화됩니다!',
+      description: '하나의 초대 코드를 여러 친구에게 공유할 수 있습니다. 방장이 클릭 한 번으로 승인하면 모두가 매끄럽게 함께 감상할 수 있어요!',
       fallbackHint: '팁: 엄격한 방화벽이나 네트워크 제한으로 P2P 연결이 안 될 경우 "서버 동기화 모드"로 전환하세요.',
       joinFeedback: '연결 모드: P2P',
       placeholder: '초대 코드 (예: P2P:892301)',

@@ -92,7 +92,7 @@ export const jaJP: TranslationSchema = {
       selectOptionJoin: 'P2P直連 (WebRTC)',
       cardTitle: 'WebRTC P2P 招待コード直連',
       cardBadge: '人数無制限',
-      description: '1つの招待コードを複数人に共有可能。ホストが承認すると暗号化P2Pで低遅延同期！',
+      description: '1つの招待コードを複数の友達に共有できます。ホストがワンクリックで承認すると、みんなでスムーズに同時視聴できます！',
       fallbackHint: 'ヒント：P2P接続できない環境では「サーバー同期モード」に切り替えてください。',
       joinFeedback: '接続モード: P2P',
       placeholder: '招待コード (例: P2P:892301)',

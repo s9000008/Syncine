@@ -92,7 +92,7 @@ export const enUS: TranslationSchema = {
       selectOptionJoin: 'Direct P2P (WebRTC)',
       cardTitle: 'WebRTC P2P Direct Connect',
       cardBadge: 'Unlimited',
-      description: 'Share one code with friends. Host approves with one click for encrypted, low-latency P2P sync!',
+      description: 'Share one invite code with friends to request joining. Once the host approves with a click, everyone watches smoothly in sync!',
       fallbackHint: 'Tip: If strict firewalls block P2P, switch to "Server Sync Mode".',
       joinFeedback: 'Mode: P2P',
       placeholder: 'Enter code (e.g. P2P:892301)',

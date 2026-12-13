@@ -91,7 +91,7 @@ export const zhTW = {
       selectOptionJoin: '純端對端直連 (WebRTC P2P)',
       cardTitle: 'WebRTC P2P 統一邀請碼直連',
       cardBadge: '不設人數上限',
-      description: '同一組邀請碼可發送給多位好友直接申請加入，房主收到通知後一鍵審核，全房即可透過加密星狀拓撲低延遲直連！',
+      description: '同一組邀請碼可分享給多位好友一起申請加入，房主收到通知後按一下允許，大家就能流暢同步看片！',
       fallbackHint: '提示：若因嚴格防火牆或網路限制導致 P2P 連線失敗，可切換為「伺服器同步模式」。',
       joinFeedback: '連線模式: P2P',
       placeholder: '輸入邀請碼 (如 P2P:892301)',
