@@ -191,13 +191,11 @@ async function runHeadlessUserPersonaTests() {
       '[Popup UX E2E] 點擊「支援清單」成功展開分級面板：正式驗證 (7) 與實驗性 Beta (58) 全球 65 站分類完全正確'
     );
 
-    // 驗證區域篩選膠囊（點擊韓國區域篩選應僅顯示 5 個韓國平台）與韓文 (ko-KR) 語系即時切換
-    await popupPageA.click('[data-region-filter="KOREA"]');
-    await new Promise((r) => setTimeout(r, 120));
-    const krFilterCount = await popupPageA.evaluate(
-      () => document.querySelectorAll('[data-testid="beta-platforms-group"] [data-platform-tier="BETA"]').length
+    // 驗證實驗性 Beta 清單不依地區分類（直接顯示全數 58 站）與韓文 (ko-KR) 語系即時切換
+    const hasRegionFilters = await popupPageA.evaluate(
+      () => Boolean(document.querySelector('[data-testid="platform-region-filters"]'))
     );
-    assert(krFilterCount === 5, `[Popup UX E2E] 點擊韓國區域篩選膠囊正確顯示 5 個韓國平台 (actual=${krFilterCount})`);
+    assert(!hasRegionFilters, '[Popup UX E2E] 實驗性 Beta 清單已移除地區分類篩選列，直接完整呈現所有平台');
 
     await popupPageA.select('select', 'ko-KR');
     await new Promise((r) => setTimeout(r, 120));

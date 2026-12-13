@@ -1006,7 +1006,6 @@ export default function Popup() {
           isTargetSite={isTargetSite}
           currentPlatformId={currentPlatform?.id}
           currentPlatformTier={currentPlatform?.supportTier}
-          currentPlatformRegion={currentPlatform?.region || activeDomainPlatform?.region}
           optionalPermissionPlatform={
             activeDomainPlatform?.permissionMode === 'OPTIONAL' && !optionalPermGranted
               ? activeDomainPlatform
@@ -1039,8 +1038,7 @@ export default function Popup() {
             grantPermissionBtn: t.tabStatus.grantPermissionBtn,
             grantPermissionSuccess: t.tabStatus.grantPermissionSuccess,
             grantPermissionDenied: t.tabStatus.grantPermissionDenied,
-            optionalBadgeHint: t.tabStatus.optionalBadgeHint,
-            regionLabels: t.tabStatus.regionLabels
+            optionalBadgeHint: t.tabStatus.optionalBadgeHint
           }}
           onOpenIssueReporter={handleOpenIssueReporter}
         />

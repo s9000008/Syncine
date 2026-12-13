@@ -2,16 +2,12 @@ import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, KeyRound, MessageSquarePlus, Sparkles, Video } from 'lucide-react';
 import { ReportCategory, RoomStateInfo } from '../../types/protocol';
 import {
-  PLATFORM_REGIONS,
   PlatformDefinition,
-  PlatformRegion,
   PlatformSupportTier,
   getActivePlatforms,
   getBetaPlatforms,
   getVerifiedPlatforms
 } from '../../platforms';
-
-type RegionFilterValue = 'ALL' | PlatformRegion;
 
 interface TabStatusBannerProps {
   unlockToast: string | null;
@@ -19,7 +15,6 @@ interface TabStatusBannerProps {
   isTargetSite: boolean;
   currentPlatformId?: string;
   currentPlatformTier?: PlatformSupportTier;
-  currentPlatformRegion?: PlatformRegion;
   optionalPermissionPlatform?: PlatformDefinition | null;
   onOptionalPermissionGranted?: () => void;
   candidatesUnlocked?: boolean;
@@ -49,7 +44,6 @@ interface TabStatusBannerProps {
     grantPermissionSuccess: (name: string) => string;
     grantPermissionDenied: string;
     optionalBadgeHint: string;
-    regionLabels: Record<RegionFilterValue, string>;
   };
   onOpenIssueReporter?: (category: ReportCategory) => void;
 }
@@ -60,7 +54,6 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
   isTargetSite,
   currentPlatformId,
   currentPlatformTier,
-  currentPlatformRegion,
   optionalPermissionPlatform,
   onOptionalPermissionGranted,
   candidatesUnlocked,
@@ -71,17 +64,12 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
   onOpenIssueReporter
 }) => {
   const [showSupportedList, setShowSupportedList] = useState(false);
-  const [selectedRegion, setSelectedRegion] = useState<RegionFilterValue>('ALL');
   const [permToast, setPermToast] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
   const [grantingPerm, setGrantingPerm] = useState(false);
 
   const activePlatforms = getActivePlatforms();
   const verifiedPlatforms = getVerifiedPlatforms();
   const betaPlatforms = getBetaPlatforms();
-  const filteredBetaPlatforms =
-    selectedRegion === 'ALL'
-      ? betaPlatforms
-      : betaPlatforms.filter((p) => p.region === selectedRegion);
   const isCurrentBeta = isTargetSite && currentPlatformTier === 'BETA';
 
   const handleRequestOptionalPermission = () => {
@@ -135,8 +123,6 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
       setTimeout(() => setPermToast(null), 3000);
     }
   };
-
-  const regionTabs: RegionFilterValue[] = ['ALL', ...PLATFORM_REGIONS];
 
   return (
     <>
@@ -216,12 +202,7 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
 
       <div className="mb-3">
         <div
-          onClick={() => {
-            if (!showSupportedList && currentPlatformRegion) {
-              setSelectedRegion(currentPlatformRegion);
-            }
-            setShowSupportedList((prev) => !prev);
-          }}
+          onClick={() => setShowSupportedList((prev) => !prev)}
           data-testid="tab-status-banner"
           className={`p-2 rounded-lg text-[11px] flex items-center justify-between border transition cursor-pointer select-none ${
             isTargetSite
@@ -246,9 +227,6 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                if (!showSupportedList && currentPlatformRegion) {
-                  setSelectedRegion(currentPlatformRegion);
-                }
                 setShowSupportedList((prev) => !prev);
               }}
               data-testid="toggle-supported-list-btn"
@@ -318,36 +296,12 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
             <div data-testid="beta-platforms-group" className="space-y-1.5 pt-1.5 border-t border-slate-800/80">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-semibold text-amber-300/90">
-                  {tabBadgeText.supportedTierBetaTitle} ({filteredBetaPlatforms.length}/{betaPlatforms.length})
+                  {tabBadgeText.supportedTierBetaTitle} ({betaPlatforms.length})
                 </span>
               </div>
 
-              <div
-                data-testid="platform-region-filters"
-                className="flex flex-wrap gap-1"
-              >
-                {regionTabs.map((regionKey) => {
-                  const isActiveRegion = selectedRegion === regionKey;
-                  return (
-                    <button
-                      key={regionKey}
-                      type="button"
-                      data-region-filter={regionKey}
-                      onClick={() => setSelectedRegion(regionKey)}
-                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium border transition cursor-pointer ${
-                        isActiveRegion
-                          ? 'bg-amber-500/20 text-amber-200 border-amber-500/60'
-                          : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-                      }`}
-                    >
-                      {tabBadgeText.regionLabels[regionKey]}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="grid grid-cols-3 gap-1 max-h-44 overflow-y-auto pr-0.5">
-                {filteredBetaPlatforms.map((platform) => {
+              <div className="grid grid-cols-3 gap-1 max-h-48 overflow-y-auto pr-0.5">
+                {betaPlatforms.map((platform) => {
                   const isCurrent = currentPlatformId === platform.id;
                   const accessLabel =
                     platform.accessType === 'FREE' ? tabBadgeText.accessFreeLabel : tabBadgeText.accessPaidLabel;
@@ -357,7 +311,6 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
                     <div
                       key={platform.id}
                       data-platform-tier="BETA"
-                      data-platform-region={platform.region}
                       className={`px-1.5 py-1 rounded border truncate text-center font-medium ${
                         isCurrent
                           ? 'bg-amber-950/75 text-amber-200 border-amber-500/70'
