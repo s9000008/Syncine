@@ -91,7 +91,6 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
                 <Server className="w-3.5 h-3.5 text-teal-400" />
                 {t.connectionModes.modeLabel}:
               </span>
-              <span className="text-[10px] text-teal-400 font-medium">{t.connectionModes.switchableHint}</span>
             </div>
 
             <div className="relative">
@@ -198,7 +197,7 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
               }
               value={shareCodeInput}
               onChange={(e) => onShareCodeChange(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 transition font-mono tracking-wider"
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder-slate-500 placeholder:font-sans placeholder:tracking-normal placeholder:text-xs focus:outline-none focus:border-teal-500 transition font-mono tracking-wider"
             />
             <p className="text-[10px] text-slate-400 mt-1">
               {connectionMode === 'P2P'
