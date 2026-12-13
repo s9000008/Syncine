@@ -99,6 +99,13 @@ export const zhTW = {
       btnCreate: '⚡ 建立 P2P 房間 (生成統一邀請碼)',
       footerLabel: '⚡ WebRTC P2P 直連',
       roomStatus: 'P2P 直連中',
+      serverStatusLabel: 'P2P 信令伺服器狀態:',
+      serverOnline: '伺服器就緒 (正常)',
+      serverOffline: '連線異常',
+      serverProbing: '狀態檢測中...',
+      serverOfflineHint: 'P2P 信令伺服器目前無法連線，建議切換至官方中繼模式。',
+      retryCheckBtn: '重新檢測 P2P 伺服器狀態',
+      switchToRelayBtn: '改用官方中繼',
     },
     default: {
       selectOption: '2. 預設中繼伺服器 (官方中繼)',

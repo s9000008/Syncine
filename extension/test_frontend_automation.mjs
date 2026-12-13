@@ -945,6 +945,10 @@ assert(bgSrc.includes('memberCountSyncTimer'), 'D-08: Background 追蹤並清理
 // U-02 ~ U-07: Popup UI 單一真理來源與非必要資訊清理
 assert(!popupSrc.includes('const isYouTube ='), 'U-02: Popup.tsx 移除 18 組脆弱字串局部變數，消除紅燈顯示已連線矛盾');
 assert(popupSrc.includes("if (connectionMode !== 'DEFAULT') return;"), 'U-04: Popup.tsx 僅於 DEFAULT 模式探測 /health');
+assert(
+  popupSrc.includes('P2P_SIGNALING_HEALTH_URL') && popupSrc.includes("if (connectionMode !== 'P2P' || isInRoom) return;"),
+  'U-04b: Popup.tsx 於 P2P 模式自動探測 PeerJS 信令伺服器健康狀態且房內不重複探測'
+);
 assert(!popupSrc.includes('authuser=0'), 'U-05: CHROME_STORE_URL 移除個人 authuser 與語系尾綴');
 assert(popupSrc.includes('{unlockToast &&'), 'U-03: Popup.tsx 實際渲染彩蛋切換視覺回饋 Toast');
 assert(!popupSrc.includes('t.roomUi.newRoom'), 'U-06: Popup.tsx 移除房內重複之「建立新房間」按鈕');

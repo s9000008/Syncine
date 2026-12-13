@@ -100,6 +100,13 @@ export const koKR: TranslationSchema = {
       btnCreate: '⚡ P2P 방 만들기 (통합 초대 코드 생성)',
       footerLabel: '⚡ WebRTC P2P 직연결',
       roomStatus: 'P2P 직연결 중',
+      serverStatusLabel: 'P2P 시그널링 서버 상태:',
+      serverOnline: '서버 정상 (온라인)',
+      serverOffline: '연결 오류',
+      serverProbing: '상태 확인 중...',
+      serverOfflineHint: 'P2P 시그널링 서버에 연결할 수 없습니다. 공식 릴레이 모드로 전환해 보세요.',
+      retryCheckBtn: 'P2P 서버 상태 다시 확인',
+      switchToRelayBtn: '공식 릴레이 전환',
     },
     default: {
       selectOption: '2. 기본 릴레이 서버 (공식 릴레이)',

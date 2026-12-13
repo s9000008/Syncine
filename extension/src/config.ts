@@ -5,6 +5,12 @@
 export const DEFAULT_SERVER_URL: string =
   (import.meta.env.VITE_DEFAULT_SERVER_URL as string) || 'https://syncine.fly.dev';
 
+/**
+ * PeerJS 公用信令伺服器健康探測端點 (原生回傳 Access-Control-Allow-Origin: *，零額外 host_permissions)
+ */
+export const P2P_SIGNALING_HEALTH_URL: string =
+  (import.meta.env.VITE_P2P_SIGNALING_HEALTH_URL as string) || 'https://0.peerjs.com/peerjs/id';
+
 export const ENV_NAME: string =
   (import.meta.env.VITE_ENV_NAME as string) || (DEFAULT_SERVER_URL.includes('localhost') || DEFAULT_SERVER_URL.includes('127.0.0.1') ? 'local' : 'production');
 

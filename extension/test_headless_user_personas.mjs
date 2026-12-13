@@ -93,6 +93,56 @@ async function runHeadlessUserPersonaTests() {
     });
     assert(hostButtons.some((b) => b.includes('建立')), '房主點擊「建立房間 (Host)」標籤成功切換至建房表單視圖');
 
+    // 驗證 P2P 模式開啟自動信令伺服器狀態檢測 (正常探測 + 模擬 503 離線一鍵切換中繼)
+    const p2pHealthCreate = await popupPageA.evaluate(async () => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const badge = document.querySelector('[data-testid="p2p-server-health-badge"]');
+        const state = badge?.getAttribute('data-health');
+        if (state === 'ONLINE' || state === 'OFFLINE') {
+          return {
+            hasRow: Boolean(document.querySelector('[data-testid="p2p-server-health-row"]')),
+            hasRetry: Boolean(document.querySelector('[data-testid="p2p-health-retry-btn"]')),
+            state
+          };
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return { hasRow: false, hasRetry: false, state: 'TIMEOUT' };
+    });
+    assert(
+      p2pHealthCreate.hasRow && p2pHealthCreate.hasRetry && (p2pHealthCreate.state === 'ONLINE' || p2pHealthCreate.state === 'OFFLINE'),
+      `[P2P Health E2E] 開啟 P2P 模式自動探測 PeerJS 信令伺服器並呈現狀態燈號與重測按鈕 (state=${p2pHealthCreate.state})`
+    );
+
+    const offlineProbePage = await browserA.newPage();
+    await offlineProbePage.setRequestInterception(true);
+    offlineProbePage.on('request', (req) => {
+      if (req.url().includes('peerjs.com')) {
+        req.respond({ status: 503, contentType: 'text/plain', body: 'Service Unavailable' });
+      } else {
+        req.continue();
+      }
+    });
+    await offlineProbePage.goto(`chrome-extension://${extIdA}/src/popup/index.html`, { waitUntil: 'domcontentloaded' });
+    await offlineProbePage.waitForSelector('[data-testid="p2p-switch-relay-btn"]', { timeout: 6000 });
+    const offlineState = await offlineProbePage.evaluate(() => ({
+      health: document.querySelector('[data-testid="p2p-server-health-badge"]')?.getAttribute('data-health'),
+      hasSwitchBtn: Boolean(document.querySelector('[data-testid="p2p-switch-relay-btn"]'))
+    }));
+    await offlineProbePage.click('[data-testid="p2p-switch-relay-btn"]');
+    await new Promise((r) => setTimeout(r, 150));
+    const switchedMode = await offlineProbePage.evaluate(() => {
+      const selects = Array.from(document.querySelectorAll('select'));
+      const modeSel = selects.find((s) => Array.from(s.options).some((o) => o.value === 'DEFAULT'));
+      return modeSel ? modeSel.value : '';
+    });
+    await offlineProbePage.close();
+    assert(
+      offlineState.health === 'OFFLINE' && offlineState.hasSwitchBtn && switchedMode === 'DEFAULT',
+      `[P2P Health E2E] 信令伺服器異常 (503) 自動轉為 OFFLINE 並支援一鍵切換至官方中繼模式 (mode=${switchedMode})`
+    );
+
     // 1.3 驗證版本號游標懸停提示與主要支援網站清單展開面板，再三連擊解鎖通用模式
     await popupPageA.hover('[data-testid="version-badge"]');
     await new Promise((r) => setTimeout(r, 150));

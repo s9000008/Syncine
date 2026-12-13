@@ -113,6 +113,9 @@
 ### 3.3 選項三：WebRTC 純端對端直連模式 (Unified Invite Code P2P Mode - 預設模式)
 * **定位**：UI 預設選定模式，免自建伺服器、極致低延遲、多人星狀拓撲加密直連。
 * **NAT 穿透與信令發現**：配置 Google (`stun:stun.l.google.com:19302`) 與 Cloudflare (`stun:stun.cloudflare.com:3478`) 多節點公共 STUN 伺服器，並透過 PeerJS 公用信令代理 (`0.peerjs.com`) 完成初始房間代碼尋址（PeerID 命名空間為 `syncine-<6碼>`）。
+* **P2P 信令伺服器開啟自動健康檢測 (v2.14.0)**：
+  * 當使用者開啟控制面板且處於 P2P 模式（未在房內 `!roomState`）或切換至 P2P 模式時，前端自動向 PeerJS 信令端點（預設 `https://0.peerjs.com/peerjs/id`，可透過 `VITE_P2P_SIGNALING_HEALTH_URL` 覆寫；該端點原生支援 `Access-Control-Allow-Origin: *`，**零額外 `host_permissions`**）發起輕量 `GET` 探測（`cache: 'no-store'`、逾時 `4000ms`）。
+  * 於「加入房間」與「建立房間」雙頁籤即時呈現三態燈號：`CHECKING`（檢測中）、`ONLINE`（就緒正常）、`OFFLINE`（連線異常），並於異常時提供「重新檢測」與「一鍵切換至官方中繼模式」快捷按鈕，杜絕信令異常時長時間苦等逾時。
 * **統一邀請碼與房主審核握手流程**：
   1. **步驟 1 (房主建房)**：房主點擊建立 P2P 房間，Offscreen Document 生成密碼學安全隨機 6 碼房號並註冊 Host Peer (`syncine-<RoomID>`)，產出統一分享碼 `P2P:<RoomID>`（同一組代碼可同時分享給多位好友）。
   2. **步驟 2 (觀眾申請)**：觀眾貼入邀請碼後建立 DataChannel 連線並送出 `JOIN_REQUEST`（連線握手逾時 10 秒並支援最多 2 次指數退避重試；進入審核等待後，審核等待逾時為 15 秒；房主端待審佇列容量上限為 30 筆，並以**房主本機接收時間 `receivedAt`** 計算 30 秒過期自動清理，不信任遠端時間戳）。

@@ -198,6 +198,10 @@ for (const file of localeFiles) {
   assert(content.includes('optionalPermissionNeeded:'), `${file} 包含 optionalPermissionNeeded 按需授權提示翻譯`);
   assert(content.includes('grantPermissionBtn:'), `${file} 包含 grantPermissionBtn 啟用授權按鈕翻譯`);
   assert(content.includes('regionLabels:'), `${file} 包含 regionLabels 9 大區域篩選標籤翻譯`);
+  assert(
+    content.includes('serverOfflineHint:') && content.includes('retryCheckBtn:') && content.includes('switchToRelayBtn:'),
+    `${file} 包含 P2P 信令伺服器健康檢測與一鍵切換中繼文案`
+  );
   assert(content.includes('unlockToastOn:'), `${file} 包含 unlockToastOn 彩蛋開啟提示`);
   assert(content.includes('unlockToastOff:'), `${file} 包含 unlockToastOff 彩蛋關閉提示`);
   assert(content.includes('unlockBadgeTooltip:'), `${file} 包含 unlockBadgeTooltip 徽章提示`);

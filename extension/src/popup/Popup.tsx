@@ -19,7 +19,7 @@ import {
   getPlatformByUrl,
   getHighRiskPlatform
 } from '../platforms';
-import { DEFAULT_SERVER_URL } from '../config';
+import { DEFAULT_SERVER_URL, P2P_SIGNALING_HEALTH_URL } from '../config';
 import { useTranslation } from '../locales';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { parseConnectionCode } from '../utils/connectionParser';
@@ -67,6 +67,8 @@ export default function Popup() {
   const [syncedTabFaviconUrl, setSyncedTabFaviconUrl] = useState<string>('');
   const [headerIconFailed, setHeaderIconFailed] = useState<boolean>(false);
   const [serverHealth, setServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
+  const [p2pServerHealth, setP2pServerHealth] = useState<'CHECKING' | 'ONLINE' | 'OFFLINE'>('CHECKING');
+  const [p2pHealthProbeSeq, setP2pHealthProbeSeq] = useState<number>(0);
   const [candidatesUnlocked, setCandidatesUnlocked] = useState<boolean>(false);
   const [defaultAllowGuestControl, setDefaultAllowGuestControl] = useState<boolean>(false);
   const [syncTabStatus, setSyncTabStatus] = useState<'IDLE' | 'SYNCING' | 'SUCCESS'>('IDLE');
@@ -152,20 +154,26 @@ export default function Popup() {
     return t.app.defaultVersion;
   };
 
-  // 僅在使用者選擇「預設中繼伺服器 (DEFAULT)」時才探測官方伺服器健康狀態，杜絕非必要背景連線
+  const isInRoom = Boolean(roomState);
+
+  // 僅在使用者選擇「預設中繼伺服器 (DEFAULT)」且尚未在房內時探測官方伺服器健康狀態
   useEffect(() => {
     if (connectionMode !== 'DEFAULT') return;
+    if (isInRoom) return;
 
+    let isCancelled = false;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 4000);
     setServerHealth('CHECKING');
 
-    fetch(`${DEFAULT_SERVER_URL}/health`, { signal: controller.signal })
+    fetch(`${DEFAULT_SERVER_URL}/health`, { cache: 'no-store', signal: controller.signal })
       .then((res) => {
-        setServerHealth(res.ok ? 'ONLINE' : 'OFFLINE');
+        if (!isCancelled) {
+          setServerHealth(res.ok ? 'ONLINE' : 'OFFLINE');
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) {
+        if (!isCancelled) {
           setServerHealth('OFFLINE');
         }
       })
@@ -174,10 +182,47 @@ export default function Popup() {
       });
 
     return () => {
+      isCancelled = true;
       clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [connectionMode]);
+  }, [connectionMode, isInRoom]);
+
+  // 規格 3.3：開啟或切換至「WebRTC P2P 直連模式」且尚未在房內時，自動探測 PeerJS 信令伺服器健康狀態 (零擴權)
+  useEffect(() => {
+    if (connectionMode !== 'P2P' || isInRoom) return;
+
+    let isCancelled = false;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    setP2pServerHealth('CHECKING');
+
+    fetch(P2P_SIGNALING_HEALTH_URL, { cache: 'no-store', signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return false;
+        const body = await res.text();
+        return body.trim().length > 0;
+      })
+      .then((ok) => {
+        if (!isCancelled) {
+          setP2pServerHealth(ok ? 'ONLINE' : 'OFFLINE');
+        }
+      })
+      .catch(() => {
+        if (!isCancelled) {
+          setP2pServerHealth('OFFLINE');
+        }
+      })
+      .finally(() => {
+        clearTimeout(timeoutId);
+      });
+
+    return () => {
+      isCancelled = true;
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [connectionMode, isInRoom, p2pHealthProbeSeq]);
 
   useEffect(() => {
     chrome.tabs?.query?.({ active: true, currentWindow: true }, (tabs) => {
@@ -1048,6 +1093,8 @@ export default function Popup() {
             onShareCodeChange={handleShareCodeChange}
             detectedCodeInfo={detectedCodeInfo}
             serverHealth={serverHealth}
+            p2pServerHealth={p2pServerHealth}
+            onRetryP2PHealth={() => setP2pHealthProbeSeq((n) => n + 1)}
             loading={loading}
             onJoinRoom={handleJoinRoom}
             onCreateRoom={handleCreateRoom}

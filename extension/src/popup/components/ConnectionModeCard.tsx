@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, ChevronDown, Loader2, Plus, Server, Shield, Users, Zap } from 'lucide-react';
+import { Check, ChevronDown, Loader2, Plus, RefreshCw, Server, Shield, Users, Zap } from 'lucide-react';
 import { ConnectionMode, DetectedShareCodeType } from '../../types/protocol';
 
 interface ConnectionModeCardProps {
@@ -13,6 +13,8 @@ interface ConnectionModeCardProps {
   onShareCodeChange: (code: string) => void;
   detectedCodeInfo: { detectedType: DetectedShareCodeType; isLegacy: boolean } | null;
   serverHealth: 'CHECKING' | 'ONLINE' | 'OFFLINE';
+  p2pServerHealth?: 'CHECKING' | 'ONLINE' | 'OFFLINE';
+  onRetryP2PHealth?: () => void;
   loading: boolean;
   onJoinRoom: () => void;
   onCreateRoom: () => void;
@@ -32,6 +34,8 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
   onShareCodeChange,
   detectedCodeInfo,
   serverHealth,
+  p2pServerHealth = 'CHECKING',
+  onRetryP2PHealth,
   loading,
   onJoinRoom,
   onCreateRoom,
@@ -43,6 +47,12 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
     if (serverHealth === 'ONLINE') return t.connectionModes.default.serverOnline;
     if (serverHealth === 'OFFLINE') return t.connectionModes.default.serverOffline;
     return t.connectionModes.default.serverProbing;
+  };
+
+  const renderP2PHealthLabel = () => {
+    if (p2pServerHealth === 'ONLINE') return t.connectionModes.p2p.serverOnline;
+    if (p2pServerHealth === 'OFFLINE') return t.connectionModes.p2p.serverOffline;
+    return t.connectionModes.p2p.serverProbing;
   };
 
   return (
@@ -98,9 +108,55 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
             </div>
 
             {connectionMode === 'P2P' && (
-              <div className="text-[10px] text-emerald-400/90 flex items-center gap-1 pt-0.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                <span>{t.connectionModes.p2p.joinFeedback}</span>
+              <div className="space-y-1 pt-0.5">
+                <div className="text-[10px] text-emerald-400/90 flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1 min-w-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse flex-shrink-0"></span>
+                    <span className="truncate">{t.connectionModes.p2p.joinFeedback}</span>
+                  </span>
+                  <span
+                    data-testid="p2p-server-health-badge"
+                    data-health={p2pServerHealth}
+                    className={`text-[9px] font-semibold flex items-center gap-1 flex-shrink-0 ${
+                      p2pServerHealth === 'ONLINE'
+                        ? 'text-emerald-400'
+                        : p2pServerHealth === 'OFFLINE'
+                        ? 'text-rose-400'
+                        : 'text-amber-400'
+                    }`}
+                  >
+                    {p2pServerHealth === 'ONLINE'
+                      ? `🟢 ${renderP2PHealthLabel()}`
+                      : p2pServerHealth === 'OFFLINE'
+                      ? `🔴 ${renderP2PHealthLabel()}`
+                      : `🟡 ${renderP2PHealthLabel()}`}
+                    {onRetryP2PHealth && (
+                      <button
+                        type="button"
+                        data-testid="p2p-health-retry-btn"
+                        onClick={onRetryP2PHealth}
+                        disabled={p2pServerHealth === 'CHECKING'}
+                        title={t.connectionModes.p2p.retryCheckBtn}
+                        className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 disabled:opacity-40 cursor-pointer transition"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 ${p2pServerHealth === 'CHECKING' ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {p2pServerHealth === 'OFFLINE' && (
+                  <div className="flex items-center justify-between gap-2 bg-rose-950/40 border border-rose-700/50 rounded-md px-2 py-1 text-[9.5px] text-rose-200">
+                    <span className="truncate">{t.connectionModes.p2p.serverOfflineHint}</span>
+                    <button
+                      type="button"
+                      data-testid="p2p-switch-relay-btn"
+                      onClick={() => onConnectionModeChange('DEFAULT')}
+                      className="px-1.5 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white font-semibold flex-shrink-0 cursor-pointer transition"
+                    >
+                      {t.connectionModes.p2p.switchToRelayBtn}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             {connectionMode === 'DEFAULT' && (
@@ -252,6 +308,59 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
                   {t.connectionModes.p2p.cardBadge}
                 </span>
               </div>
+              <div
+                data-testid="p2p-server-health-row"
+                className="flex items-center justify-between text-[10.5px] bg-slate-950/60 px-2 py-1 rounded border border-slate-800/80"
+              >
+                <span className="text-slate-400">{t.connectionModes.p2p.serverStatusLabel}</span>
+                <span
+                  data-testid="p2p-server-health-badge"
+                  data-health={p2pServerHealth}
+                  className={`text-[10px] font-semibold flex items-center gap-1 ${
+                    p2pServerHealth === 'ONLINE'
+                      ? 'text-emerald-400'
+                      : p2pServerHealth === 'OFFLINE'
+                      ? 'text-rose-400'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      p2pServerHealth === 'ONLINE'
+                        ? 'bg-emerald-400 animate-pulse'
+                        : p2pServerHealth === 'OFFLINE'
+                        ? 'bg-rose-500'
+                        : 'bg-amber-400 animate-ping'
+                    }`}
+                  ></span>
+                  <span>{renderP2PHealthLabel()}</span>
+                  {onRetryP2PHealth && (
+                    <button
+                      type="button"
+                      data-testid="p2p-health-retry-btn"
+                      onClick={onRetryP2PHealth}
+                      disabled={p2pServerHealth === 'CHECKING'}
+                      title={t.connectionModes.p2p.retryCheckBtn}
+                      className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 disabled:opacity-40 cursor-pointer transition"
+                    >
+                      <RefreshCw className={`w-2.5 h-2.5 ${p2pServerHealth === 'CHECKING' ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                </span>
+              </div>
+              {p2pServerHealth === 'OFFLINE' && (
+                <div className="flex items-center justify-between gap-2 bg-rose-950/50 border border-rose-700/50 rounded px-2 py-1 text-[10px] text-rose-200">
+                  <span className="leading-snug">{t.connectionModes.p2p.serverOfflineHint}</span>
+                  <button
+                    type="button"
+                    data-testid="p2p-switch-relay-btn"
+                    onClick={() => onConnectionModeChange('DEFAULT')}
+                    className="px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white font-semibold flex-shrink-0 cursor-pointer transition"
+                  >
+                    {t.connectionModes.p2p.switchToRelayBtn}
+                  </button>
+                </div>
+              )}
               <p className="text-[10px] text-slate-300 leading-relaxed">{t.connectionModes.p2p.description}</p>
               <div className="text-[10px] text-amber-300/90 bg-amber-950/40 p-1.5 rounded border border-amber-800/40 mt-1 flex items-start gap-1">
                 <span className="flex-shrink-0">💡</span>

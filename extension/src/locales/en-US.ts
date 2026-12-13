@@ -100,6 +100,13 @@ export const enUS: TranslationSchema = {
       btnCreate: '⚡ Create P2P Room (Generate Code)',
       footerLabel: '⚡ WebRTC P2P',
       roomStatus: 'P2P Connected',
+      serverStatusLabel: 'P2P Signaling Server:',
+      serverOnline: 'Ready (Online)',
+      serverOffline: 'Unreachable',
+      serverProbing: 'Checking...',
+      serverOfflineHint: 'P2P signaling server is unreachable. Switch to Official Relay instead.',
+      retryCheckBtn: 'Re-check P2P server status',
+      switchToRelayBtn: 'Use Relay',
     },
     default: {
       selectOption: '2. Official Relay Server (Default)',

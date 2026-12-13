@@ -100,6 +100,13 @@ export const zhCN: TranslationSchema = {
       btnCreate: '⚡ 创建 P2P 房间 (生成统一邀请码)',
       footerLabel: '⚡ WebRTC P2P 直连',
       roomStatus: 'P2P 直连中',
+      serverStatusLabel: 'P2P 信令服务器状态:',
+      serverOnline: '服务器就绪 (正常)',
+      serverOffline: '连接异常',
+      serverProbing: '状态检测中...',
+      serverOfflineHint: 'P2P 信令服务器当前无法连接，建议切换至官方中继模式。',
+      retryCheckBtn: '重新检测 P2P 服务器状态',
+      switchToRelayBtn: '改用官方中继',
     },
     default: {
       selectOption: '2. 默认中继服务器 (官方中继)',

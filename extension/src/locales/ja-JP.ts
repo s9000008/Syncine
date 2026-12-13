@@ -100,6 +100,13 @@ export const jaJP: TranslationSchema = {
       btnCreate: '⚡ P2Pルーム作成 (招待コード発行)',
       footerLabel: '⚡ WebRTC P2P',
       roomStatus: 'P2P接続中',
+      serverStatusLabel: 'P2P シグナリング状態:',
+      serverOnline: '正常 (オンライン)',
+      serverOffline: '接続異常',
+      serverProbing: '状態確認中...',
+      serverOfflineHint: 'P2P シグナリングサーバーに接続できません。公式リレーへの切替を推奨します。',
+      retryCheckBtn: 'P2P サーバー状態を再確認',
+      switchToRelayBtn: '公式リレーへ',
     },
     default: {
       selectOption: '2. 公式リレーサーバー (デフォルト)',
