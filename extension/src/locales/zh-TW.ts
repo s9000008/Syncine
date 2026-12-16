@@ -58,8 +58,6 @@ export const zhTW = {
     supportedTierBetaTitle: '🧪 實驗性支援 Beta',
     supportedTierBetaNote: 'Beta 平台尚未逐一實測驗證，若遇異常歡迎點擊下方回報',
     betaBadge: 'Beta',
-    accessFreeLabel: '免費',
-    accessPaidLabel: '付費/訂閱',
     supportedListUniversalNote: '💡 連點上方版本號 3 下可啟用實驗性通用 HTML5 <video> 支援模式',
     supportedListUniversalActive: '🔓 已啟用實驗性通用 HTML5 <video> 與候選網站支援模式',
     reportSiteCompatBtn: '回報此網站支援／適配問題',

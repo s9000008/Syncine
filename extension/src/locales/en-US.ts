@@ -59,8 +59,6 @@ export const enUS: TranslationSchema = {
     supportedTierBetaTitle: '🧪 Experimental / Beta',
     supportedTierBetaNote: 'Beta sites are not fully verified yet. Report any issues below.',
     betaBadge: 'Beta',
-    accessFreeLabel: 'Free',
-    accessPaidLabel: 'Paid/Sub',
     supportedListUniversalNote: '💡 Triple-click the version badge above for Experimental Universal <video> Mode',
     supportedListUniversalActive: '🔓 Experimental Universal HTML5 <video> & Candidate Mode Active',
     reportSiteCompatBtn: 'Report site support / compatibility issue',

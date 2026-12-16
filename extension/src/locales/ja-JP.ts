@@ -59,8 +59,6 @@ export const jaJP: TranslationSchema = {
     supportedTierBetaTitle: '🧪 実験的サポート Beta',
     supportedTierBetaNote: 'Betaサイトは順次検証中です。不具合は下からご報告ください。',
     betaBadge: 'Beta',
-    accessFreeLabel: '無料',
-    accessPaidLabel: '有料/登録',
     supportedListUniversalNote: '💡 上部のバージョン番号を3回クリックすると実験的汎用 <video> モードが有効になります',
     supportedListUniversalActive: '🔓 実験的汎用 HTML5 <video>・候補サイトモード有効中',
     reportSiteCompatBtn: 'このサイトの対応・互換性問題を報告',

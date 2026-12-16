@@ -212,8 +212,10 @@ for (const file of localeFiles) {
   assert(content.includes('supportedTierBetaTitle:'), `${file} 包含 supportedTierBetaTitle 實驗性支援標題翻譯`);
   assert(content.includes('supportedTierBetaNote:'), `${file} 包含 supportedTierBetaNote Beta 提醒文案翻譯`);
   assert(content.includes('betaBadge:'), `${file} 包含 betaBadge Beta 徽章翻譯`);
-  assert(content.includes('accessFreeLabel:'), `${file} 包含 accessFreeLabel 免費標籤翻譯`);
-  assert(content.includes('accessPaidLabel:'), `${file} 包含 accessPaidLabel 付費標籤翻譯`);
+  assert(
+    !content.includes('accessFreeLabel:') && !content.includes('accessPaidLabel:'),
+    `${file} 不顯示免費/付費平台標籤 (accessFreeLabel / accessPaidLabel 已移除)`
+  );
   assert(content.includes('reportSiteCompatBtn:'), `${file} 包含 reportSiteCompatBtn 網站適配回報翻譯`);
   assert(content.includes('reportConnectionQuickBtn:'), `${file} 包含 reportConnectionQuickBtn 連線快捷回報翻譯`);
   assert(content.includes('syncAnomalyQuickBtn:'), `${file} 包含 syncAnomalyQuickBtn 同步異常快捷回報翻譯`);

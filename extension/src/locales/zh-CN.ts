@@ -59,8 +59,6 @@ export const zhCN: TranslationSchema = {
     supportedTierBetaTitle: '🧪 实验性支持 Beta',
     supportedTierBetaNote: 'Beta 平台尚未逐一实测验证，若遇异常欢迎点击下方回报',
     betaBadge: 'Beta',
-    accessFreeLabel: '免费',
-    accessPaidLabel: '付费/订阅',
     supportedListUniversalNote: '💡 连点上方版本号 3 下可启用实验性通用 HTML5 <video> 支持模式',
     supportedListUniversalActive: '🔓 已启用实验性通用 HTML5 <video> 与候选网站支持模式',
     reportSiteCompatBtn: '回报此网站支持／适配问题',

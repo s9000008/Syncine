@@ -359,8 +359,7 @@ export default function Popup() {
   const isSyncedTargetSite = Boolean(syncedUrl && isPlatformActive(syncedUrl, candidatesUnlocked));
 
   useEffect(() => {
-    const optOrigins =
-      activeDomainPlatform?.permissionMode === 'OPTIONAL' ? activeDomainPlatform.optionalHostPatterns || [] : [];
+    const optOrigins = activeDomainPlatform?.optionalHostPatterns || [];
     if (optOrigins.length === 0 || typeof chrome === 'undefined' || !chrome.permissions?.contains) {
       setOptionalPermGranted(true);
       return;
@@ -1133,7 +1132,7 @@ export default function Popup() {
           currentPlatformId={currentPlatform?.id}
           currentPlatformTier={currentPlatform?.supportTier}
           optionalPermissionPlatform={
-            activeDomainPlatform?.permissionMode === 'OPTIONAL' && !optionalPermGranted
+            activeDomainPlatform && (activeDomainPlatform.optionalHostPatterns?.length ?? 0) > 0 && !optionalPermGranted
               ? activeDomainPlatform
               : null
           }
@@ -1154,8 +1153,6 @@ export default function Popup() {
             supportedTierVerifiedTitle: t.tabStatus.supportedTierVerifiedTitle,
             supportedTierBetaTitle: t.tabStatus.supportedTierBetaTitle,
             supportedTierBetaNote: t.tabStatus.supportedTierBetaNote,
-            accessFreeLabel: t.tabStatus.accessFreeLabel,
-            accessPaidLabel: t.tabStatus.accessPaidLabel,
             supportedListUniversalNote: t.tabStatus.supportedListUniversalNote,
             supportedListUniversalActive: t.tabStatus.supportedListUniversalActive,
             reportSiteCompatBtn: t.tabStatus.reportSiteCompatBtn,

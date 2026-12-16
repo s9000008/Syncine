@@ -13,7 +13,7 @@
 ## 🌟 專案特色
 
 * 🎬 **全球 9 大區域 65 正版串流平台支援與零擴權按需授權架構**：透過 `shared/platforms.ts` 單一真理來源管理全球主流正版 PC 串流平台，兼顧既有線上用戶 100% 靜默無痛更新：
-  * **✅ 正式驗證支援 (7 大主力平台)**：免費平台（**YouTube**、**Bilibili**、**Niconico**、**Vimeo**、**Twitch**）與付費／訂閱平台（**Netflix**、**巴哈姆特動畫瘋**）。
+  * **✅ 正式驗證支援 (7 大主力平台)**：**YouTube**、**Netflix**、**Bilibili**、**巴哈姆特動畫瘋**、**Niconico**、**Vimeo**、**Twitch**。
   * **🧪 靜態預授權 Beta (16 站)**：**Disney+**、**Prime Video**、**Max (HBO)**、**Apple TV+**、**Crunchyroll**、**LINE TV**、**MyVideo**、**遠傳 friDay 影音**、**愛奇藝 iQIYI**、**CATCHPLAY+**、**LiTV**、**Bilibili 國際版**、**Dailymotion**、**WeTV**、**Peacock**、**Paramount+**（已移除停運／退場之 KKTV、HBO GO Asia 與獨立版 Hulu）。
   * **🌍 全球 9 區按需授權 Beta (42 站，`optional_host_permissions`)**：
     - **全球跨區**：Kick、Tubi、Pluto TV、Rakuten Viki、MUBI

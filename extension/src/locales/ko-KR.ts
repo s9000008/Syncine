@@ -59,8 +59,6 @@ export const koKR: TranslationSchema = {
     supportedTierBetaTitle: '🧪 실험적 지원 Beta',
     supportedTierBetaNote: 'Beta 플랫폼은 순차 검증 중입니다. 이상이 있으면 아래에서 제보해 주세요.',
     betaBadge: 'Beta',
-    accessFreeLabel: '무료',
-    accessPaidLabel: '유료/구독',
     supportedListUniversalNote: '💡 상단 버전 번호를 3회 클릭하면 실험적 범용 HTML5 <video> 지원 모드를 켤 수 있습니다',
     supportedListUniversalActive: '🔓 실험적 범용 HTML5 <video> 지원 모드 활성화됨',
     reportSiteCompatBtn: '이 사이트 지원 / 호환성 문제 제보',

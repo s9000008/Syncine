@@ -33,8 +33,6 @@ interface TabStatusBannerProps {
     supportedTierVerifiedTitle: string;
     supportedTierBetaTitle: string;
     supportedTierBetaNote: string;
-    accessFreeLabel: string;
-    accessPaidLabel: string;
     supportedListUniversalNote: string;
     supportedListUniversalActive: string;
     reportSiteCompatBtn: string;
@@ -273,8 +271,6 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
               <div className="grid grid-cols-3 gap-1">
                 {verifiedPlatforms.map((platform) => {
                   const isCurrent = currentPlatformId === platform.id;
-                  const accessLabel =
-                    platform.accessType === 'FREE' ? tabBadgeText.accessFreeLabel : tabBadgeText.accessPaidLabel;
                   return (
                     <div
                       key={platform.id}
@@ -284,7 +280,7 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
                           ? 'bg-emerald-950/80 text-emerald-200 border-emerald-500/70'
                           : 'bg-emerald-950/25 text-emerald-100 border-emerald-800/50'
                       }`}
-                      title={`${platform.name} (${accessLabel})`}
+                      title={platform.name}
                     >
                       {platform.name}
                     </div>
@@ -303,8 +299,6 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
               <div className="grid grid-cols-3 gap-1 max-h-48 overflow-y-auto pr-0.5">
                 {betaPlatforms.map((platform) => {
                   const isCurrent = currentPlatformId === platform.id;
-                  const accessLabel =
-                    platform.accessType === 'FREE' ? tabBadgeText.accessFreeLabel : tabBadgeText.accessPaidLabel;
                   const optHint =
                     platform.permissionMode === 'OPTIONAL' ? ` • ${tabBadgeText.optionalBadgeHint}` : '';
                   return (
@@ -316,7 +310,7 @@ export const TabStatusBanner: React.FC<TabStatusBannerProps> = ({
                           ? 'bg-amber-950/75 text-amber-200 border-amber-500/70'
                           : 'bg-slate-900/70 text-slate-400 border-slate-800/80'
                       }`}
-                      title={`${platform.name} (${tabBadgeText.betaBadge} • ${accessLabel}${optHint})`}
+                      title={`${platform.name} (${tabBadgeText.betaBadge}${optHint})`}
                     >
                       {platform.name}
                     </div>
