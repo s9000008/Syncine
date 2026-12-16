@@ -134,18 +134,24 @@ export const FREE_PLATFORMS_CATALOG = [
       'https://www.bilibili.com/video/BV1dm421g7rr/'
     ],
     prePlayHook: async (page) => {
-      await page.evaluate(() => {
-        // 關閉未登入彈出視窗（若出現）以免遮擋播放器控制按鈕
+      return page.evaluate(() => {
+        // 關閉未登入彈出視窗（若出現）以免遮擋播放器控制按鈕或強制中斷播放
         const closeSelectors = [
           '.bili-mini-close-icon',
+          '[class*="bili-mini-close"]',
           '.login-tip-close',
           '.bpx-player-dialog-close',
           '.vip-login-close'
         ];
+        let closedAny = false;
         for (const sel of closeSelectors) {
           const el = document.querySelector(sel);
-          if (el && el.offsetParent !== null) el.click();
+          if (el && (el.offsetParent !== null || el.offsetWidth > 0)) {
+            el.click();
+            closedAny = true;
+          }
         }
+        return closedAny;
       });
     },
     detectBlockHook: async (page) => {
@@ -312,8 +318,25 @@ export const FREE_PLATFORMS_CATALOG = [
         );
         if (agree) agree.click();
 
-        // 若影片尚未載入，嘗試點播放鈕觸發載入
-        const videos = Array.from(document.querySelectorAll('video'));
+        // 若前置廣告遮罩仍在啟用中 (opacity !== '0')，勿觸碰主播放鈕，等待廣告播放或略過
+        const adBox = document.querySelector('#nv_watch_VideoAdContainer, [class*="VideoAdContainer"]');
+        if (adBox) {
+          let cur = adBox;
+          let overlayVisible = adBox.offsetWidth > 0 && adBox.offsetHeight >= 150;
+          for (let i = 0; i < 3 && cur && overlayVisible; i++) {
+            const st = window.getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || st.pointerEvents === 'none') {
+              overlayVisible = false;
+            }
+            cur = cur.parentElement;
+          }
+          if (overlayVisible) return;
+        }
+
+        // 若影片尚未載入且無前置廣告，嘗試點播放鈕觸發載入
+        const videos = Array.from(document.querySelectorAll('video')).filter(
+          (v) => !v.closest('#nv_watch_VideoAdContainer, [class*="VideoAdContainer"]')
+        );
         const hasLoaded = videos.some((v) => v.readyState >= 1);
         if (!hasLoaded) {
           const playBtn = document.querySelector(
@@ -357,7 +380,116 @@ export const FREE_PLATFORMS_CATALOG = [
         if (acceptBtn) acceptBtn.click();
       });
     },
-    detectBlockHook: detectCommonBotOrGeoBlock,
+    detectBlockHook: async (page) => {
+      const common = await detectCommonBotOrGeoBlock(page);
+      if (common.blocked) return common;
+      // 僅於 L2 等待播放器階段檢查：Dailymotion SSR (neon-seo-ssr) 對 HeadlessChrome UA 回傳零 <script> 之靜態 SEO 頁，
+      // 且其實際播放器位於跨域子框架 geo.dailymotion.com（屬 optional_host_permissions，無頭模式不自動點擊原生權限泡泡）
+      return page.evaluate(() => {
+        const playerBody = document.getElementById('player-body');
+        const scriptCount = document.querySelectorAll('script[src]').length;
+        if (playerBody && playerBody.children.length === 0 && scriptCount === 0 && /HeadlessChrome/i.test(navigator.userAgent)) {
+          return {
+            blocked: true,
+            status: 'BLOCKED_BOT_CHECK',
+            reason:
+              'Dailymotion SSR (neon-seo-ssr) 偵測 HeadlessChrome UA 回傳無腳本靜態頁（一般 Chrome 下播放器位於 geo.dailymotion.com 按需授權子頁框）'
+          };
+        }
+        return { blocked: false };
+      });
+    },
+    skipEarlyBlockOnLoad: true,
+    episodeNav: null
+  },
+  {
+    id: 'litv',
+    name: 'LiTV 立視線上影視',
+    supportTier: 'BETA',
+    accessType: 'FREE',
+    hostMatchPattern: /litv\.tv/i,
+    videoReadyTimeoutMs: 70000,
+    urls: [
+      'https://www.litv.tv/show/watch/VOD00171942',
+      'https://www.litv.tv/show/watch/VOD00418203'
+    ],
+    prePlayHook: async (page) => {
+      const clickTarget = await page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button, a'));
+        const closeOrAccept = btns.find(
+          (b) => /我知道了|同意|接受|略過廣告/i.test((b.textContent || '').trim()) && b.offsetParent !== null
+        );
+        if (closeOrAccept) closeOrAccept.click();
+
+        // 若正片或前置 IMA 廣告已啟動，不重複點擊封面
+        const hasMountedVjs = Boolean(document.querySelector('#mainPlayerSection .video-js, .litv-player'));
+        if (hasMountedVjs) return null;
+
+        // LiTV 播放頁預設以置中透明封面按鈕覆蓋，需真實滑鼠點擊喚醒 Video.js 播放器
+        const coverBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+          const cls = String(b.className || '');
+          return cls.includes('translate-x-[-50%]') && cls.includes('translate-y-[-50%]') && b.offsetWidth > 0;
+        });
+        if (coverBtn) {
+          const r = coverBtn.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }
+        return null;
+      });
+      if (clickTarget && clickTarget.x > 0 && clickTarget.y > 0) {
+        await page.mouse.click(clickTarget.x, clickTarget.y).catch(() => {});
+      }
+    },
+    detectBlockHook: async (page) => {
+      const common = await detectCommonBotOrGeoBlock(page);
+      if (common.blocked) return common;
+      return page.evaluate(() => {
+        const text = (document.body?.innerText || '').slice(0, 2000);
+        if (/僅限台灣地區|非服務地區|地區限制|not available in your region/i.test(text)) {
+          return { blocked: true, status: 'BLOCKED_GEO', reason: 'LiTV 僅限台灣地區 IP 觀看' };
+        }
+        if (/請先登入|升級VIP|付費觀看/i.test(text) && !document.querySelector('video[src], video source')) {
+          const v = document.querySelector('video');
+          if (!v || (!v.currentSrc && v.readyState === 0)) {
+            return { blocked: true, status: 'BLOCKED_AUTH', reason: 'LiTV 該節目要求登入或 VIP 權限' };
+          }
+        }
+        if (document.querySelector('.eme-error, .vjs-error-display:not(.vjs-hidden)')) {
+          return { blocked: true, status: 'BLOCKED_DRM', reason: 'LiTV 串流要求 Widevine DRM 或專屬解碼環境' };
+        }
+        return { blocked: false };
+      });
+    },
+    episodeNav: null
+  },
+  {
+    id: 'bilibili_tv',
+    name: 'Bilibili 國際版',
+    supportTier: 'BETA',
+    accessType: 'FREE',
+    hostMatchPattern: /bilibili\.tv/i,
+    urls: [
+      'https://www.bilibili.tv/en/video/2048949558',
+      'https://www.bilibili.tv/en/video/4789551679734272'
+    ],
+    detectBlockHook: async (page) => {
+      const common = await detectCommonBotOrGeoBlock(page);
+      if (common.blocked) return common;
+      return page.evaluate(() => {
+        const text = (document.body?.innerText || '').trim();
+        if (
+          text.length === 0 ||
+          /not available in your region|sorry, according to|地區限制|无法在您所在的地区/i.test(text)
+        ) {
+          return {
+            blocked: true,
+            status: 'BLOCKED_GEO',
+            reason: 'Bilibili 國際版 (bilibili.tv) 對當前地區 IP 實施區域封鎖或回傳空殼頁'
+          };
+        }
+        return { blocked: false };
+      });
+    },
     episodeNav: null
   }
 ];

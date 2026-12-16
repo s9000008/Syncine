@@ -37,6 +37,7 @@ import {
   waitForPlayableVideo
 } from './core/syncAssertions.mjs';
 import { computeOverallStatus, printConsoleSummary, writeReports } from './core/reportGenerator.mjs';
+import { DualBrowserRecorder } from './core/videoRecorder.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,7 +53,8 @@ function parseCliArgs(argv) {
     chrome: null,
     timeoutMs: 45000,
     retries: 1,
-    skipL7: false
+    skipL7: false,
+    record: false
   };
   for (const arg of argv) {
     if (arg.startsWith('--platforms=')) {
@@ -75,6 +77,8 @@ function parseCliArgs(argv) {
       if (Number.isFinite(n) && n >= 0) opts.retries = n;
     } else if (arg === '--skip-l7') {
       opts.skipL7 = true;
+    } else if (arg === '--record') {
+      opts.record = true;
     }
   }
   return opts;
@@ -119,7 +123,7 @@ async function resolveTargetUrl(platformSpec, hostPage, localOverrides) {
 /**
  * 執行單一平台 × 單一連線模式之完整 L1 ~ L7 實網端到端驗證
  */
-async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headless, timeoutMs, skipL7, localOverrides, runDiagDir }) {
+async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headless, timeoutMs, skipL7, record, recordingsDir, localOverrides, runDiagDir }) {
   const startedAt = Date.now();
   const steps = {
     L1: { status: 'SKIPPED', detail: '' },
@@ -131,6 +135,9 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     L7: { status: 'SKIPPED', detail: '' }
   };
   const screenshots = [];
+  let finalObj = null;
+  let recordingPath = null;
+  let recorder = null;
   let testedUrl = '';
   let popupMode = 'UNOPENED';
   let hostSession = null;
@@ -156,10 +163,28 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
       executablePath: chromeInfo.executablePath
     });
 
+    if (record && recordingsDir) {
+      const recOut = path.join(recordingsDir, `${platformSpec.id}_${mode}.webm`);
+      recorder = new DualBrowserRecorder({
+        hostSession,
+        guestSession,
+        platformName: platformSpec.name,
+        platformId: platformSpec.id,
+        mode,
+        supportTier: platformSpec.supportTier,
+        outputPath: recOut
+      });
+      await recorder.start().catch((e) => {
+        console.warn(`  ⚠️ 啟動錄影器失敗: ${e?.message || e}`);
+        recorder = null;
+      });
+    }
+
     const hostPage = hostSession.videoPage;
     hostConsole = attachConsoleCollector(hostPage);
 
     // 0. 解析並開啟目標免費影片網址
+    recorder?.setStage('載入目標免費串流影片頁...');
     const urlCandidates = await resolveTargetUrl(platformSpec, hostPage, localOverrides);
     if (urlCandidates.length === 0) {
       steps.L1 = { status: 'BLOCKED_GEO', detail: '無法取得公開可觀看之測試網址（可能受地區或即時清單影響）' };
@@ -177,7 +202,7 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
         if (platformSpec.prePlayHook) {
           await platformSpec.prePlayHook(hostPage).catch(() => {});
         }
-        if (platformSpec.detectBlockHook) {
+        if (platformSpec.detectBlockHook && !platformSpec.skipEarlyBlockOnLoad) {
           const blk = await platformSpec.detectBlockHook(hostPage).catch(() => ({ blocked: false }));
           if (blk?.blocked) {
             earlyBlock = blk;
@@ -205,6 +230,7 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     // =========================================================================
     // L1: Content Script 注入存活 + Popup 正確辨識支援與分級
     // =========================================================================
+    recorder?.setStage('L1: 驗證 Content Script 注入與 Popup 支援燈號...');
     const pingOk = await waitForCondition(
       async () => {
         const res = await hostSession.pingContentScript();
@@ -244,6 +270,7 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     // =========================================================================
     // L2: 房主建房 -> 觀眾加房自動跳轉 -> 雙端可播 <video> 掛載
     // =========================================================================
+    recorder?.setStage('L2: 房主建房 → 觀眾貼碼入房並自動跳轉掛載影片...');
     const uiMode = mode === 'p2p' ? 'P2P' : 'CUSTOM_IP';
     const created = await createRoomViaPopup(hostPopup, { mode: uiMode, serverUrl: relayUrl });
     console.log(`  ▸ Host 已建房 (mode=${uiMode})，正在由 Guest 透過 Popup 加入...`);
@@ -291,14 +318,15 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     guestConsole = attachConsoleCollector(guestVideoPage);
 
     // 等待雙端主影片 <video> 就緒
+    const effectiveVideoTimeout = Math.max(timeoutMs, platformSpec.videoReadyTimeoutMs || 0);
     const [hostVideoRes, guestVideoRes] = await Promise.all([
       waitForPlayableVideo(hostPage, {
-        timeoutMs,
+        timeoutMs: effectiveVideoTimeout,
         prePlayHook: platformSpec.prePlayHook,
         detectBlockHook: platformSpec.detectBlockHook
       }),
       waitForPlayableVideo(guestVideoPage, {
-        timeoutMs,
+        timeoutMs: effectiveVideoTimeout,
         prePlayHook: platformSpec.prePlayHook,
         detectBlockHook: platformSpec.detectBlockHook
       })
@@ -330,24 +358,30 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     // =========================================================================
     // L3: Play / Pause 主動同步
     // =========================================================================
-    steps.L3 = await assertPlayPauseSync(hostPage, guestVideoPage);
+    recorder?.setStage('L3: 驗證房主 Play / Pause 雙端即時同步...');
+    steps.L3 = await assertPlayPauseSync(hostPage, guestVideoPage, {
+      prePlayHook: platformSpec.prePlayHook
+    });
     console.log(`  ${steps.L3.status === 'PASS' ? '✅' : '❌'} [L3 Play/Pause] ${steps.L3.detail}`);
 
     // =========================================================================
     // L4: Seek 精準進度同步
     // =========================================================================
+    recorder?.setStage('L4: 驗證房主 Seek 拖曳進度條精準對齊...');
     steps.L4 = await assertSeekSync(hostPage, guestVideoPage);
     console.log(`  ${steps.L4.status === 'PASS' ? '✅' : steps.L4.status === 'N/A' ? '➖' : '❌'} [L4 Seek] ${steps.L4.detail}`);
 
     // =========================================================================
     // L5: PlaybackRate 倍速同步
     // =========================================================================
+    recorder?.setStage('L5: 驗證房主 PlaybackRate 倍速切換同步 (1.5x → 1.0x)...');
     steps.L5 = await assertPlaybackRateSync(hostPage, guestVideoPage);
     console.log(`  ${steps.L5.status === 'PASS' ? '✅' : steps.L5.status === 'N/A' ? '➖' : '❌'} [L5 Rate] ${steps.L5.detail}`);
 
     // =========================================================================
     // L6: Heartbeat 5 秒容差漂移修正與容差內不跳針
     // =========================================================================
+    recorder?.setStage('L6: 驗證 Heartbeat 心跳拉偏校正與容差內不跳針...');
     steps.L6 = await assertHeartbeatTolerance(hostPage, guestVideoPage);
     console.log(`  ${steps.L6.status === 'PASS' ? '✅' : steps.L6.status === 'N/A' ? '➖' : '❌'} [L6 Heartbeat] ${steps.L6.detail}`);
 
@@ -357,6 +391,7 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     if (skipL7) {
       steps.L7 = { status: 'SKIPPED', detail: '已透過 --skip-l7 略過' };
     } else {
+      recorder?.setStage('L7: 驗證上下集／清單換集跳轉與房主防重整...');
       steps.L7 = await assertEpisodeNavigationSync(hostSession, guestSession, hostPage, platformSpec);
       console.log(`  ${steps.L7.status === 'PASS' ? '✅' : steps.L7.status === 'N/A' ? '➖' : '❌'} [L7 Episode] ${steps.L7.detail}`);
     }
@@ -380,6 +415,17 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     steps[firstPendingKey] = { status: 'FAIL', detail: `執行異常: ${err?.message || String(err)}` };
     return finalizeResult();
   } finally {
+    if (recorder) {
+      const overallNow = computeOverallStatus(steps);
+      const kind = overallNow === 'PASS' ? 'PASS' : overallNow.startsWith('BLOCKED_') ? 'BLOCKED' : 'FAIL';
+      recordingPath = await recorder.stop(`測試完成 — 總評: ${overallNow}`, kind).catch(() => null);
+      if (recordingPath) {
+        console.log(`  🎥 實況錄影已儲存: ${recordingPath}`);
+      }
+      if (finalObj) {
+        finalObj.recordingPath = recordingPath;
+      }
+    }
     if (hostSession) await leaveRoomCleanly(hostSession).catch(() => {});
     if (guestSession) await leaveRoomCleanly(guestSession).catch(() => {});
     hostConsole?.detach();
@@ -392,7 +438,7 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
     const hSum = hostConsole?.getSummary() || { syncineErrorCount: 0, syncineErrors: [] };
     const gSum = guestConsole?.getSummary() || { syncineErrorCount: 0, syncineErrors: [] };
     const syncineErrors = [...hSum.syncineErrors, ...gSum.syncineErrors];
-    return {
+    finalObj = {
       platformId: platformSpec.id,
       platformName: platformSpec.name,
       supportTier: platformSpec.supportTier,
@@ -404,8 +450,10 @@ async function runPlatformCase(platformSpec, { mode, relayUrl, chromeInfo, headl
       syncineErrorCount: hSum.syncineErrorCount + gSum.syncineErrorCount,
       syncineErrors,
       screenshots,
+      recordingPath,
       durationMs: Date.now() - startedAt
     };
+    return finalObj;
   }
 }
 
@@ -424,6 +472,7 @@ async function main() {
   const localOverrides = loadLocalOverrides();
   const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const runDiagDir = path.join(REPORTS_DIR, runId);
+  const recordingsDir = path.join(REPORTS_DIR, 'recordings');
 
   const selectedPlatforms = opts.platforms
     ? FREE_PLATFORMS_CATALOG.filter((p) => opts.platforms.includes(p.id))
@@ -465,6 +514,8 @@ async function main() {
             headless: !opts.headed,
             timeoutMs: opts.timeoutMs,
             skipL7: opts.skipL7,
+            record: opts.record,
+            recordingsDir,
             localOverrides,
             runDiagDir
           });

@@ -133,6 +133,9 @@ export function writeReports(reportDir, report) {
       if (!st) continue;
       lines.push(`  - **${key}**: ${fmtBadge(st.status)} — ${st.detail || ''}`);
     }
+    if (r.recordingPath) {
+      lines.push(`- **實況錄影留存**: \`${r.recordingPath}\``);
+    }
     if (r.screenshots && r.screenshots.length > 0) {
       lines.push(`- **診斷截圖**:`);
       for (const s of r.screenshots) {

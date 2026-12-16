@@ -22,24 +22,57 @@ export async function waitForCondition(fn, { timeoutMs = 10000, intervalMs = 250
  */
 export async function getPrimaryVideoSnapshot(page) {
   return page.evaluate(() => {
+    const AD_CONTAINER_SEL =
+      '[class*="VideoAd"], #nv_watch_VideoAdContainer, [class*="AdContainer"], .ima_container, .ima-ad-container, .house_ad_container, .ad_impression';
     const isYtAd = Boolean(
       document.querySelector('.ad-showing, .ad-interrupting, .ytp-ad-player-overlay, .ytp-ad-module .ytp-ad-text')
     );
     const nicoAdContainer = document.querySelector('#nv_watch_VideoAdContainer, [class*="VideoAdContainer"]');
+    const nicoAdOverlayActive = (() => {
+      if (!nicoAdContainer || !window.location.hostname.includes('nicovideo.jp')) return false;
+      let cur = nicoAdContainer;
+      for (let i = 0; i < 3 && cur; i++) {
+        const st = window.getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || st.pointerEvents === 'none') {
+          return false;
+        }
+        cur = cur.parentElement;
+      }
+      return nicoAdContainer.offsetWidth > 0 && nicoAdContainer.offsetHeight >= 150;
+    })();
     const nicoAdVideo = nicoAdContainer ? nicoAdContainer.querySelector('video') : null;
     const isNicoAdPlaying = Boolean(
-      nicoAdContainer &&
-        nicoAdContainer.offsetWidth > 0 &&
-        nicoAdVideo &&
-        !nicoAdVideo.paused &&
-        (nicoAdVideo.currentSrc || nicoAdVideo.getAttribute('src'))
+      nicoAdOverlayActive ||
+        (nicoAdContainer &&
+          nicoAdContainer.offsetWidth > 0 &&
+          nicoAdVideo &&
+          !nicoAdVideo.paused &&
+          (nicoAdVideo.currentSrc || nicoAdVideo.getAttribute('src')))
     );
+    const isImaOrLitvAd = (() => {
+      const imaContainers = document.querySelectorAll(
+        '.ima_container, .ima-ad-container, .house_ad_container, .ad_impression'
+      );
+      for (const c of imaContainers) {
+        const v = c.querySelector('video');
+        if (v && !v.paused && v.readyState >= 1 && c.offsetWidth > 0) return true;
+      }
+      const litvLinear = document.querySelector('.litv-player.linear_ad_impression');
+      if (litvLinear) {
+        const mainV = document.querySelector('#mainPlayerSection video.vjs-tech:not(.house_video)');
+        if (!mainV || mainV.readyState === 0 || !mainV.currentSrc) return true;
+      }
+      return false;
+    })();
     const videos = [];
     const collect = (root) => {
       if (!root) return;
       try {
         for (const v of root.querySelectorAll('video')) {
-          if (v.closest && v.closest('[class*="VideoAd"], #nv_watch_VideoAdContainer, [class*="AdContainer"]')) {
+          if (
+            (v.classList && (v.classList.contains('ad-video') || v.classList.contains('house_video'))) ||
+            (v.closest && v.closest(AD_CONTAINER_SEL))
+          ) {
             continue;
           }
           videos.push(v);
@@ -54,7 +87,7 @@ export async function getPrimaryVideoSnapshot(page) {
     collect(document);
 
     if (videos.length === 0) {
-      return { found: false, isAd: isYtAd || isNicoAdPlaying, count: 0 };
+      return { found: false, isAd: isYtAd || isNicoAdPlaying || isImaOrLitvAd, count: 0 };
     }
 
     const scored = videos
@@ -69,15 +102,7 @@ export async function getPrimaryVideoSnapshot(page) {
 
     const best = scored[0].v;
     const rect = scored[0].rect;
-    const isNicoPreRollPending = Boolean(
-      window.location.hostname.includes('nicovideo.jp') &&
-        nicoAdContainer &&
-        nicoAdContainer.offsetWidth > 0 &&
-        nicoAdContainer.offsetHeight >= 200 &&
-        best.paused &&
-        Number(best.currentTime || 0) < 0.2
-    );
-    const isAd = isYtAd || isNicoAdPlaying || isNicoPreRollPending;
+    const isAd = isYtAd || isNicoAdPlaying || isImaOrLitvAd;
     return {
       found: true,
       isAd,
@@ -121,14 +146,22 @@ export async function waitForPlayableVideo(
 
     lastSnap = await getPrimaryVideoSnapshot(page).catch(() => null);
 
-    // 若 YouTube 廣告中，嘗試點擊官方略過鈕並繼續等待正片
+    // 若平台前置廣告播放中，嘗試點擊官方略過鈕並繼續等待正片（絕不於廣告期間強行對底層正片呼叫 play）
     if (lastSnap?.isAd) {
       await page
         .evaluate(() => {
           const skip = document.querySelector(
-            '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern'
+            '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, [aria-label*="スキップ"]'
           );
-          if (skip) skip.click();
+          if (skip && skip.offsetWidth > 0) {
+            skip.click();
+            return;
+          }
+          const textSkip = Array.from(document.querySelectorAll('button, div, span')).find((el) => {
+            const txt = (el.textContent || '').trim();
+            return /^(略過廣告|跳過廣告|Skip Ad|Skip Ads|広告をスキップ)$/i.test(txt) && el.offsetWidth > 0 && el.offsetWidth < 240;
+          });
+          if (textSkip) textSkip.click();
         })
         .catch(() => {});
       await new Promise((r) => setTimeout(r, 800));
@@ -140,14 +173,20 @@ export async function waitForPlayableVideo(
       if (lastSnap.readyState < 1 || lastSnap.paused) {
         await page
           .evaluate(() => {
+            const AD_CONTAINER_SEL =
+              '[class*="VideoAd"], #nv_watch_VideoAdContainer, [class*="AdContainer"], .ima_container, .ima-ad-container, .house_ad_container, .ad_impression';
             const mp = document.getElementById('movie_player');
             const videos = Array.from(document.querySelectorAll('video')).filter(
-        (v) => !(v.closest && v.closest('[class*="VideoAd"], #nv_watch_VideoAdContainer, [class*="AdContainer"]'))
-      );
+              (v) =>
+                !(v.classList && (v.classList.contains('ad-video') || v.classList.contains('house_video'))) &&
+                !(v.closest && v.closest(AD_CONTAINER_SEL))
+            );
             const best = videos.sort(
               (a, b) =>
+                (b.readyState >= 1 ? 1e6 : 0) +
                 b.getBoundingClientRect().width * b.getBoundingClientRect().height -
-                a.getBoundingClientRect().width * a.getBoundingClientRect().height
+                ((a.readyState >= 1 ? 1e6 : 0) +
+                  a.getBoundingClientRect().width * a.getBoundingClientRect().height)
             )[0];
             if (best) {
               best.muted = true;
@@ -191,9 +230,13 @@ export async function waitForPlayableVideo(
 export async function driveHostAction(page, action, value) {
   return page.evaluate(
     ({ act, val }) => {
+      const AD_CONTAINER_SEL =
+        '[class*="VideoAd"], #nv_watch_VideoAdContainer, [class*="AdContainer"], .ima_container, .ima-ad-container, .house_ad_container, .ad_impression';
       const mp = document.getElementById('movie_player');
       const videos = Array.from(document.querySelectorAll('video')).filter(
-        (v) => !(v.closest && v.closest('[class*="VideoAd"], #nv_watch_VideoAdContainer, [class*="AdContainer"]'))
+        (v) =>
+          !(v.classList && (v.classList.contains('ad-video') || v.classList.contains('house_video'))) &&
+          !(v.closest && v.closest(AD_CONTAINER_SEL))
       );
       const best = videos.sort(
         (a, b) =>
@@ -248,12 +291,24 @@ export async function driveHostAction(page, action, value) {
 /**
  * L3: Play / Pause 主動同步驗證
  */
-export async function assertPlayPauseSync(hostPage, guestPage, { timeoutMs = 7000 } = {}) {
+export async function assertPlayPauseSync(hostPage, guestPage, { timeoutMs = 7000, prePlayHook = null } = {}) {
+  const dismissOverlays = async () => {
+    if (!prePlayHook) return false;
+    const [hClosed, gClosed] = await Promise.all([
+      prePlayHook(hostPage).catch(() => false),
+      prePlayHook(guestPage).catch(() => false)
+    ]);
+    return Boolean(hClosed || gClosed);
+  };
+
+  await dismissOverlays();
+
   // 1. 先讓房主進入播放
   const tPlayStart = Date.now();
   await driveHostAction(hostPage, 'PLAY');
   const hostPlaying = await waitForCondition(
     async () => {
+      await dismissOverlays();
       const s = await getPrimaryVideoSnapshot(hostPage);
       return s.found && !s.paused;
     },
@@ -265,6 +320,7 @@ export async function assertPlayPauseSync(hostPage, guestPage, { timeoutMs = 700
 
   const guestPlaying = await waitForCondition(
     async () => {
+      await dismissOverlays();
       const s = await getPrimaryVideoSnapshot(guestPage);
       return s.found && !s.paused;
     },
@@ -278,6 +334,7 @@ export async function assertPlayPauseSync(hostPage, guestPage, { timeoutMs = 700
 
   // 等待避開短暫防抖與遠端靜默窗口
   await new Promise((r) => setTimeout(r, 1200));
+  await dismissOverlays();
 
   // 2. 房主暫停 → 驗證觀眾同步暫停
   const tPauseStart = Date.now();
@@ -296,15 +353,23 @@ export async function assertPlayPauseSync(hostPage, guestPage, { timeoutMs = 700
   }
 
   await new Promise((r) => setTimeout(r, 1200));
+  await dismissOverlays();
 
   // 3. 房主恢復播放 → 驗證觀眾同步恢復播放
   await driveHostAction(hostPage, 'PLAY');
   const guestResumed = await waitForCondition(
     async () => {
+      // 若網站於恢復播放瞬間彈出可關閉未登入提示窗並強制中斷觀眾播放，關閉彈窗後由房主重送一次 Pause->Play 驗證真實通道
+      const closedModal = await dismissOverlays();
+      if (closedModal) {
+        await driveHostAction(hostPage, 'PAUSE');
+        await new Promise((r) => setTimeout(r, 400));
+        await driveHostAction(hostPage, 'PLAY');
+      }
       const s = await getPrimaryVideoSnapshot(guestPage);
       return s.found && !s.paused;
     },
-    { timeoutMs, intervalMs: 200 }
+    { timeoutMs, intervalMs: 250 }
   );
   if (!guestResumed) {
     return { status: 'FAIL', detail: '房主恢復播放後觀眾未同步恢復播放' };
@@ -348,7 +413,8 @@ export async function assertSeekSync(hostPage, guestPage, { toleranceSec = 2.5, 
       lastHostT = h.currentTime;
       lastGuestT = g.currentTime;
       finalDelta = Math.abs(g.currentTime - h.currentTime);
-      const hostReached = Math.abs(h.currentTime - targetSec) <= 6;
+      const elapsedSec = Math.max(0, (Date.now() - tStart) / 1000);
+      const hostReached = h.currentTime >= targetSec - 4 && h.currentTime <= targetSec + elapsedSec + 6;
       return hostReached && finalDelta <= toleranceSec;
     },
     { timeoutMs, intervalMs: 250 }
