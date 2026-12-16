@@ -104,6 +104,10 @@
     "https://vod.sooplive.co.kr/*",
     "https://ch.sooplive.co.kr/*",
     "https://www.sooplive.co.kr/*",
+    "https://play.sooplive.com/*",
+    "https://vod.sooplive.com/*",
+    "https://ch.sooplive.com/*",
+    "https://www.sooplive.com/*",
     "https://www.tving.com/*",
     "https://tving.com/*",
     "https://www.wavve.com/*",
@@ -161,7 +165,8 @@
     "https://play.mercadolibre.com.co/*",
     "https://play.mercadolibre.com.cl/*",
     "https://www.clarovideo.com/*",
-    "https://clarovideo.com/*"
+    "https://clarovideo.com/*",
+    "https://geo.dailymotion.com/*"
   ],
   "background": {
     "service_worker": "src/background/index.ts",

@@ -670,13 +670,14 @@ const GLOBAL_PLATFORM_URL_RULES: readonly GlobalPlatformUrlRule[] = [
   },
   {
     id: 'soop',
-    hostMatch: (h) => h === 'sooplive.co.kr' || h.endsWith('.sooplive.co.kr'),
+    hostMatch: (h) =>
+      h === 'sooplive.co.kr' || h.endsWith('.sooplive.co.kr') || h === 'sooplive.com' || h.endsWith('.sooplive.com'),
     extractId: (url, host) => {
-      if (host === 'vod.sooplive.co.kr') {
+      if (host === 'vod.sooplive.co.kr' || host === 'vod.sooplive.com') {
         const vod = url.pathname.match(/^\/player\/([0-9]+)/i)?.[1];
         return vod ? `vod:${vod}` : null;
       }
-      if (host === 'play.sooplive.co.kr') {
+      if (host === 'play.sooplive.co.kr' || host === 'play.sooplive.com') {
         const m = url.pathname.match(/^\/([a-zA-Z0-9_-]+)(?:\/([0-9]+))?/i);
         return m ? (m[2] ? `live:${m[1]}/${m[2]}` : `live:${m[1]}`) : null;
       }
@@ -795,7 +796,7 @@ const GLOBAL_PLATFORM_URL_RULES: readonly GlobalPlatformUrlRule[] = [
     id: 'zee5',
     hostMatch: (h) => h === 'zee5.com' || h.endsWith('.zee5.com'),
     extractId: (url) => {
-      const m = url.pathname.match(/\/(?:movies|tv-shows|web-series)\/details\/[^/]+\/([a-zA-Z0-9_-]+)/i);
+      const m = url.pathname.match(/\/(?:movies|tv-shows|web-series)\/details\/[^/]+\/([a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)/i);
       return m?.[1] || null;
     },
     canonical: (url) => `https://www.zee5.com${stripTrailingSlash(url.pathname)}`
@@ -811,7 +812,7 @@ const GLOBAL_PLATFORM_URL_RULES: readonly GlobalPlatformUrlRule[] = [
     id: 'binge',
     hostMatch: (h) => h === 'binge.com.au' || h.endsWith('.binge.com.au'),
     extractId: (url) => {
-      const m = url.pathname.match(/^\/(?:shows\/(show-[a-zA-Z0-9_-]+)|movies\/(movie-[a-zA-Z0-9_-]+)|player\/([a-zA-Z0-9_-]+))/i);
+      const m = url.pathname.match(/^\/(?:shows\/(show-[a-zA-Z0-9_!-]+)|movies\/(movie-[a-zA-Z0-9_!-]+)|player\/([a-zA-Z0-9_!-]+))/i);
       return m ? m[1] || m[2] || `player:${m[3]}` : null;
     },
     canonical: (url) => `https://binge.com.au${stripTrailingSlash(url.pathname)}`
@@ -853,8 +854,8 @@ const GLOBAL_PLATFORM_URL_RULES: readonly GlobalPlatformUrlRule[] = [
     id: 'itvx',
     hostMatch: (h) => h === 'itv.com' || h.endsWith('.itv.com'),
     extractId: (url) => {
-      const m = url.pathname.match(/^\/watch\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)/i);
-      return m ? `${m[1]}/${m[2]}` : null;
+      const m = url.pathname.match(/^\/watch\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)(?:\/([a-zA-Z0-9_-]+))?/i);
+      return m ? (m[3] ? `${m[1]}/${m[2]}/${m[3]}` : `${m[1]}/${m[2]}`) : null;
     },
     canonical: (url) => `https://www.itv.com${stripTrailingSlash(url.pathname)}`
   },
@@ -931,7 +932,7 @@ const GLOBAL_PLATFORM_URL_RULES: readonly GlobalPlatformUrlRule[] = [
   {
     id: 'mercadoplay',
     hostMatch: (h) => /^play\.mercadoli(?:bre\.com(?:\.(?:mx|ar|co|cl))?|vre\.com\.br)$/.test(h),
-    extractId: (url) => url.pathname.match(/^\/(?:ver|assistir)\/([a-zA-Z0-9_-]+)/i)?.[1] || null,
+    extractId: (url) => url.pathname.match(/^\/(?:ver|assistir)\/([a-zA-Z0-9_\/-]+)/i)?.[1]?.replace(/\/+$/, '') || null,
     canonical: (url, host) => `https://${host}${stripTrailingSlash(url.pathname)}`
   },
   {

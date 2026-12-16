@@ -127,7 +127,6 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     videoSelector: 'video#player0, #player0 video, .video-player video, #vilos video',
     adContainerSelector: '.vilos-ad-overlay, [class*="ad-container" i]',
     adIndicatorSelector: '.vilos-ad-overlay, [data-testid="ad-countdown"], [class*="ad-badge" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.toLowerCase().includes('/watch/'),
     playlistDomSelector:
       '[data-t="next-episode-btn"], [data-testid*="next_episode" i], [data-testid*="next-episode" i], [aria-label*="Next Episode" i], [aria-label*="下一集"], .playable-card, [data-t="episode-card"], .next-episode-btn',
     playlistClickSelector:
@@ -147,10 +146,6 @@ export const PLATFORM_ADAPTERS: VideoPlatformAdapter[] = [
     id: 'max',
     hostnames: ['max.com', 'hbomax.com'],
     videoSelector: '[data-testid="playerContainer"] video, [class*="VideoElement"] video',
-    playlistPathOrSearchCheck: (loc) => {
-      const p = loc.pathname.toLowerCase();
-      return p.includes('/video/watch/') || p.includes('/player/');
-    },
     playlistDomSelector:
       '[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode" i], [aria-label*="下一集"]',
     playlistClickSelector:

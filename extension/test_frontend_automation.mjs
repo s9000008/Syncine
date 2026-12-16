@@ -224,7 +224,6 @@ const HOST_WHITELIST = [
   /^https:\/\/(www\.)?amazon\.com\/gp\/video\/detail\/[a-zA-Z0-9_-]+/,
   /^https:\/\/(www\.)?myvideo\.net\.tw\/(details\/[0-9]+\/[0-9]+|player\/[0-9]+)/,
   /^https:\/\/(www\.)?linetv\.tw\/drama\/[0-9]+(\/eps\/[0-9]+)?/,
-  /^https:\/\/(www\.)?kktv\.me\/play\/[a-zA-Z0-9]+/,
   /^https:\/\/(www\.)?crunchyroll\.com\/([a-z]{2}(-[a-z]{2,4})?\/)?watch\/[a-zA-Z0-9]+/,
   /^https:\/\/video\.friday\.tw\/(drama|movie|anime|show|detail)\/(detail\/)?[0-9]+/,
   /^https:\/\/(www\.|play\.)?max\.com\/(video\/watch|player)\/[a-zA-Z0-9_-]+/,
@@ -258,7 +257,7 @@ assert(isSafeUrl('https://www.primevideo.com/detail/0STG2N4YOGQJNVUG5VOS0O8R4F')
 assert(isSafeUrl('https://www.amazon.com/gp/video/detail/B08W5B4N7M'), '放行合法 Amazon Video 播放網址');
 assert(isSafeUrl('https://www.myvideo.net.tw/details/0/123456'), '放行合法 MyVideo 播放網址');
 assert(isSafeUrl('https://www.linetv.tw/drama/12345/eps/1'), '放行合法 LINE TV 播放網址');
-assert(isSafeUrl('https://www.kktv.me/play/01000187010001'), '放行合法 KKTV 播放網址');
+assert(!isSafeUrl('https://www.kktv.me/play/01000187010001'), '已停運 KKTV 不在預設白名單中');
 assert(isSafeUrl('https://www.crunchyroll.com/watch/GRDQ09WPY'), '放行合法 Crunchyroll 播放網址');
 assert(isSafeUrl('https://video.friday.tw/drama/detail/12345'), '放行合法 friDay 播放網址');
 assert(isSafeUrl('https://play.max.com/video/watch/UUID-1234-5678'), '放行合法 Max 播放網址');
@@ -3046,13 +3045,90 @@ console.log('\n--- 測試套件 19: 網址/白名單修復、傳輸層解耦、M
         detected?.id === item.id &&
           isUrlAllowed(item.raw, false) === true &&
           isServerUrlAllowed(item.raw) === true &&
+          isUrlAllowed(canon, false) === true &&
+          isServerUrlAllowed(canon) === true &&
           Boolean(vidId && vidId.startsWith(`${item.id}:`)) &&
           isNonVideoBrowsePage(item.raw) === false &&
           isNonVideoBrowsePage(item.browse) === true &&
           isSameVideoOrWebsite(item.raw, canon) === true &&
           Boolean(adapter && adapter.hostnames.some((h) => item.host.includes(h))),
-        `[v2.14.0 全球矩陣] ${item.id} 白名單/ID(${vidId})/Browse隔離/防重整/Adapter 全鏈路通過`
+        `[v2.14.0 全球矩陣] ${item.id} 白名單/Canonical閉環/ID(${vidId})/Browse隔離/防重整/Adapter 全鏈路通過`
       );
+    }
+
+    // 1.1 澳洲 BINGE 含 '!' 後綴之劇集識別碼完整擷取與防碰撞回歸測試
+    const bingeEp1 = 'https://binge.com.au/shows/show-the-last-of-us!10001?utm_source=x';
+    const bingeEp2 = 'https://binge.com.au/shows/show-the-last-of-us!10002?utm_source=x';
+    assert(
+      getVideoIdentifier(bingeEp1) === 'binge:show-the-last-of-us!10001' &&
+        getVideoIdentifier(bingeEp2) === 'binge:show-the-last-of-us!10002' &&
+        !isSameVideoOrWebsite(bingeEp1, bingeEp2) &&
+        isUrlAllowed(getCanonicalVideoUrl(bingeEp1), false) === true &&
+        isServerUrlAllowed(getCanonicalVideoUrl(bingeEp2)) === true,
+      '[v2.14.0 全球矩陣] 澳洲 BINGE 含 ! 尾碼之劇集識別碼完整保留不截斷，不同 !id 精準區分不碰撞'
+    );
+
+    // 1.2 韓國 SOOP 跨網域重導向相容 (sooplive.co.kr <-> sooplive.com) 回歸測試
+    const soopKr = 'https://vod.sooplive.co.kr/player/138055143?ref=1';
+    const soopGlobal = 'https://vod.sooplive.com/player/138055143';
+    assert(
+      isUrlAllowed(soopKr, false) === true &&
+        isUrlAllowed(soopGlobal, false) === true &&
+        isServerUrlAllowed(soopGlobal) === true &&
+        getVideoIdentifier(soopKr) === 'soop:vod:138055143' &&
+        getVideoIdentifier(soopGlobal) === 'soop:vod:138055143' &&
+        isSameVideoOrWebsite(soopKr, soopGlobal) === true,
+      '[v2.14.0 全球矩陣] 韓國 SOOP 同時支援本土 sooplive.co.kr 與國際重導向網域 sooplive.com，且同 VOD 跨網域識別碼完全一致'
+    );
+
+    // 1.3 ZEE5 / ITVX / Mercado Play 多段式劇集識別碼防碰撞回歸測試
+    const zeeEp1 = 'https://www.zee5.com/tv-shows/details/show/0-6-100/ep1/0-1-ep111?utm_source=1';
+    const zeeEp2 = 'https://www.zee5.com/tv-shows/details/show/0-6-100/ep2/0-1-ep222';
+    const itvxEp1 = 'https://www.itv.com/watch/sample-show/10a1001/10a1001a0001?utm_source=1';
+    const itvxEp2 = 'https://www.itv.com/watch/sample-show/10a1001/10a1001a0002';
+    const mercadoEp1 = 'https://play.mercadolivre.com.br/assistir/the-office/ep1-111?utm_source=1';
+    const mercadoEp2 = 'https://play.mercadolivre.com.br/assistir/the-office/ep2-222';
+    assert(
+      getVideoIdentifier(zeeEp1) === 'zee5:0-6-100/ep1/0-1-ep111' &&
+        getVideoIdentifier(zeeEp2) === 'zee5:0-6-100/ep2/0-1-ep222' &&
+        !isSameVideoOrWebsite(zeeEp1, zeeEp2) &&
+        getVideoIdentifier(itvxEp1) === 'itvx:sample-show/10a1001/10a1001a0001' &&
+        getVideoIdentifier(itvxEp2) === 'itvx:sample-show/10a1001/10a1001a0002' &&
+        !isSameVideoOrWebsite(itvxEp1, itvxEp2) &&
+        getVideoIdentifier(mercadoEp1) === 'mercadoplay:the-office/ep1-111' &&
+        getVideoIdentifier(mercadoEp2) === 'mercadoplay:the-office/ep2-222' &&
+        !isSameVideoOrWebsite(mercadoEp1, mercadoEp2),
+      '[v2.14.0 全球矩陣] ZEE5 / ITVX / Mercado Play 多段式劇集識別碼完整保留尾段，同劇換集零碰撞'
+    );
+
+    // 1.4 單部電影／單片嚴格條件化連播守衛回歸測試 (GEMINI.md Rule #8)
+    const prevDocGuard = globalThis.document;
+    try {
+      globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+      const singleMovieCases = [
+        ['crunchyroll', '/watch/G99MOVIE1/movie-title', ''],
+        ['max', '/video/watch/uuid-movie-999/edit-999', ''],
+        ['peacock', '/watch/playback/vod/GMO_MOVIE99', ''],
+        ['tving', '/player/M000199999', ''],
+        ['itvx', '/watch/standalone-film/10a9999', ''],
+        ['mercadoplay', '/assistir/sample-movie-999', ''],
+        ['youku', '/v_show/id_XNTk4NzY1NDMyMA==.html', ''],
+        ['chzzk', '/video/100001', '']
+      ];
+      const allSingleBlocked = singleMovieCases.every(([id, pathname, search]) => {
+        const adp = PLATFORM_ADAPTERS.find((a) => a.id === id);
+        return adp && adp.isPlaylistSupported({ pathname, search }) === false;
+      });
+      const tvingAdp = PLATFORM_ADAPTERS.find((a) => a.id === 'tving');
+      const itvxAdp = PLATFORM_ADAPTERS.find((a) => a.id === 'itvx');
+      assert(
+        allSingleBlocked &&
+          tvingAdp.isPlaylistSupported({ pathname: '/player/E004012001', search: '' }) === true &&
+          itvxAdp.isPlaylistSupported({ pathname: '/watch/sample-show/10a1001/10a1001a0001', search: '' }) === true,
+        '[v2.14.0 條件化連播守衛] 共用播放路徑平台之單部電影在無選集 DOM 時嚴格回傳 false；TVING 劇集 (E*) 與 ITVX 三段劇集正常啟用'
+      );
+    } finally {
+      globalThis.document = prevDocGuard;
     }
 
     // 2. Manifest 靜態零擴權稽核 & optional_host_permissions 100% 覆蓋率稽核
@@ -3088,12 +3164,33 @@ console.log('\n--- 測試套件 19: 網址/白名單修復、傳輸層解耦、M
 
     const optManifestSet = new Set(manifestObj.optional_host_permissions || []);
     const optionalPlatforms = PLATFORM_REGISTRY.filter((p) => p.permissionMode === 'OPTIONAL');
-    const missingOptionalOrigins = optionalPlatforms
+    const allPlatformsWithOptionalOrigins = PLATFORM_REGISTRY.filter(
+      (p) => Array.isArray(p.optionalHostPatterns) && p.optionalHostPatterns.length > 0
+    );
+    const missingOptionalOrigins = allPlatformsWithOptionalOrigins
       .flatMap((p) => p.optionalHostPatterns || [])
       .filter((origin) => !optManifestSet.has(origin));
     assert(
-      optionalPlatforms.length === 42 && missingOptionalOrigins.length === 0 && !optManifestSet.has('<all_urls>'),
-      `[v2.14.0 按需授權稽核] 全數 42 個 OPTIONAL 平台之 Origin 100% 宣告於 optional_host_permissions 且零 <all_urls> (missing=${missingOptionalOrigins.length})`
+      optionalPlatforms.length === 42 &&
+        missingOptionalOrigins.length === 0 &&
+        !optManifestSet.has('<all_urls>') &&
+        optManifestSet.has('https://geo.dailymotion.com/*'),
+      `[v2.14.0 按需授權稽核] 全數 42 個 OPTIONAL 平台及 Dailymotion 子框架 geo.dailymotion.com 100% 宣告於 optional_host_permissions 且零 <all_urls> (missing=${missingOptionalOrigins.length})`
+    );
+
+    // 2.1 LiTV 底線廣告容器 (.ima_container / house_video) 與 Dailymotion (.ad-video) 廣告節點過濾回歸測試
+    const fakeLitvImaAdVideo = {
+      classList: { contains: () => false },
+      closest: (sel) => (sel.includes('.ima_container') ? {} : null)
+    };
+    const fakeDmAdVideo = {
+      classList: { contains: (cls) => cls === 'ad-video' },
+      closest: () => null
+    };
+    assert(
+      domUtilsForTie.isAdVideoElement(fakeLitvImaAdVideo) === true &&
+        domUtilsForTie.isAdVideoElement(fakeDmAdVideo) === true,
+      '[v2.14.0 AdGuard v2] isAdVideoElement 精準過濾 LiTV .ima_container 前置廣告與 Dailymotion .ad-video 廣告節點'
     );
 
     // 3. Ad Protection v2 實測 (broadcastSeek 封堵 + detectVisibleAdPlaying 防誤判 + Post-Ad Auto-Resync)

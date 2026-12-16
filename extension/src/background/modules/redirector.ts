@@ -45,7 +45,7 @@ export async function ensureTabScriptsInjected(tabId: number, tabUrl: string): P
         .catch(() => {});
     }
 
-    const needsAllFrames = host.includes('crunchyroll.com');
+    const needsAllFrames = host.includes('crunchyroll.com') || host.includes('dailymotion.com');
     await chrome.scripting
       .executeScript({
         target: needsAllFrames ? { tabId, allFrames: true } : { tabId },

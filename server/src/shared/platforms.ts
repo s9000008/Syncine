@@ -451,6 +451,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     region: 'GLOBAL',
     permissionMode: 'STATIC',
     domains: ['dailymotion.com'],
+    optionalHostPatterns: ['https://geo.dailymotion.com/*'],
     whitelistPatterns: [/^https:\/\/(www\.)?dailymotion\.com\/video\/[a-zA-Z0-9]+/i],
     matchUrl: (url) => /\/video\/[a-zA-Z0-9]+/i.test(url.pathname)
   },
@@ -649,21 +650,27 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     name: 'SOOP',
     accessType: 'FREE',
     region: 'KOREA',
-    domains: ['sooplive.co.kr'],
+    domains: ['sooplive.co.kr', 'sooplive.com'],
     optionalHostPatterns: [
       'https://play.sooplive.co.kr/*',
       'https://vod.sooplive.co.kr/*',
       'https://ch.sooplive.co.kr/*',
-      'https://www.sooplive.co.kr/*'
+      'https://www.sooplive.co.kr/*',
+      'https://play.sooplive.com/*',
+      'https://vod.sooplive.com/*',
+      'https://ch.sooplive.com/*',
+      'https://www.sooplive.com/*'
     ],
     whitelistPatterns: [
-      /^https:\/\/vod\.sooplive\.co\.kr\/player\/[0-9]+/i,
-      /^https:\/\/play\.sooplive\.co\.kr\/[a-zA-Z0-9_-]+(?:\/[0-9]+)?/i
+      /^https:\/\/vod\.sooplive\.(?:co\.kr|com)\/player\/[0-9]+/i,
+      /^https:\/\/play\.sooplive\.(?:co\.kr|com)\/[a-zA-Z0-9_-]+(?:\/[0-9]+)?/i
     ],
     matchUrl: (url) => {
       const h = url.hostname.toLowerCase();
-      if (h === 'vod.sooplive.co.kr') return /^\/player\/[0-9]+/i.test(url.pathname);
-      if (h === 'play.sooplive.co.kr') return /^\/[a-zA-Z0-9_-]+/i.test(url.pathname) && url.pathname !== '/';
+      if (h === 'vod.sooplive.co.kr' || h === 'vod.sooplive.com') return /^\/player\/[0-9]+/i.test(url.pathname);
+      if (h === 'play.sooplive.co.kr' || h === 'play.sooplive.com') {
+        return /^\/[a-zA-Z0-9_-]+/i.test(url.pathname) && url.pathname !== '/';
+      }
       return false;
     }
   }),
@@ -832,7 +839,7 @@ export const PLATFORM_REGISTRY: PlatformDefinition[] = [
     domains: ['binge.com.au'],
     optionalHostPatterns: ['https://binge.com.au/*', 'https://www.binge.com.au/*'],
     whitelistPatterns: [
-      /^https:\/\/(www\.)?binge\.com\.au\/(?:shows\/show-[a-zA-Z0-9_-]+|movies\/movie-[a-zA-Z0-9_-]+|player\/[a-zA-Z0-9_-]+)/i
+      /^https:\/\/(www\.)?binge\.com\.au\/(?:shows\/show-[a-zA-Z0-9_!-]+|movies\/movie-[a-zA-Z0-9_!-]+|player\/[a-zA-Z0-9_!-]+)/i
     ],
     matchUrl: (url) => /^\/(?:shows\/show-|movies\/movie-|player\/)/i.test(url.pathname)
   }),
@@ -1236,11 +1243,11 @@ export function getOptionalPlatforms(): PlatformDefinition[] {
 }
 
 /**
- * 依據平台 ID 取得其按需授權 Origins（STATIC 平台回傳空陣列）
+ * 依據平台 ID 取得其按需授權 Origins（無按需補充 Origin 之純 STATIC 平台回傳空陣列；如 Dailymotion 跨域子框架 geo.dailymotion.com 則回傳該補充 Origin）
  */
 export function getPlatformOptionalOrigins(platformId: string): string[] {
   const found = PLATFORM_REGISTRY.find((p) => p.id === platformId);
-  if (!found || found.permissionMode !== 'OPTIONAL' || !Array.isArray(found.optionalHostPatterns)) {
+  if (!found || !Array.isArray(found.optionalHostPatterns) || found.optionalHostPatterns.length === 0) {
     return [];
   }
   return [...found.optionalHostPatterns];

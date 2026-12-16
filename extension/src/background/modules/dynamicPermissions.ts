@@ -1,12 +1,14 @@
 import {
   PlatformDefinition,
-  getOptionalPlatforms,
+  getActivePlatforms,
   getPlatformByDomain,
   getPlatformOptionalOrigins
 } from '../../platforms';
 import { ensureTabScriptsInjected } from './redirector';
 
 export const DYNAMIC_OPTIONAL_SCRIPT_ID = 'syncine-opt-platforms';
+export const DYNAMIC_OPTIONAL_SUBFRAME_SCRIPT_ID = 'syncine-opt-subframes';
+const DEDICATED_SUBFRAME_OPTIONAL_ORIGINS = new Set(['https://geo.dailymotion.com/*']);
 
 export interface OptionalPermissionCheckResult {
   required: boolean;
@@ -60,11 +62,11 @@ function queryAllGrantedOrigins(): Promise<string[]> {
 }
 
 /**
- * 檢查指定網址所屬平台是否屬於 MV3 optional_host_permissions 按需授權模式及其目前授權狀態
+ * 檢查指定網址所屬平台是否具備 MV3 optional_host_permissions 按需授權需求及其目前授權狀態
  */
 export async function hasOptionalPermissionForUrl(rawUrl?: string): Promise<OptionalPermissionCheckResult> {
   const platform: PlatformDefinition | null = getPlatformByDomain(rawUrl);
-  if (!platform || platform.permissionMode !== 'OPTIONAL') {
+  if (!platform || !platform.enabled) {
     return {
       required: false,
       granted: true,
@@ -105,40 +107,46 @@ export async function syncRegisteredOptionalScripts(): Promise<string[]> {
 
   const grantedOrigins = new Set(await queryAllGrantedOrigins());
   const optionalOriginsPool = new Set(
-    getOptionalPlatforms().flatMap((p) => p.optionalHostPatterns || [])
+    getActivePlatforms().flatMap((p) => p.optionalHostPatterns || [])
   );
   const activeOptionalMatches = Array.from(optionalOriginsPool).filter((origin) => grantedOrigins.has(origin));
+  const topFrameMatches = activeOptionalMatches.filter((origin) => !DEDICATED_SUBFRAME_OPTIONAL_ORIGINS.has(origin));
+  const subframeMatches = activeOptionalMatches.filter((origin) => DEDICATED_SUBFRAME_OPTIONAL_ORIGINS.has(origin));
 
   try {
     const existing = await chrome.scripting.getRegisteredContentScripts({
-      ids: [DYNAMIC_OPTIONAL_SCRIPT_ID]
+      ids: [DYNAMIC_OPTIONAL_SCRIPT_ID, DYNAMIC_OPTIONAL_SUBFRAME_SCRIPT_ID]
     });
-    const isRegistered = Array.isArray(existing) && existing.length > 0;
+    const existingIds = new Set((existing || []).map((item) => item.id));
 
-    if (activeOptionalMatches.length === 0) {
-      if (isRegistered) {
-        await chrome.scripting.unregisterContentScripts({ ids: [DYNAMIC_OPTIONAL_SCRIPT_ID] });
+    const syncGroup = async (scriptId: string, matches: string[], allFrames: boolean) => {
+      const isReg = existingIds.has(scriptId);
+      if (matches.length === 0) {
+        if (isReg) {
+          await chrome.scripting.unregisterContentScripts({ ids: [scriptId] });
+        }
+        return;
       }
-      return [];
-    }
-
-    const scriptDef: chrome.scripting.RegisteredContentScript = {
-      id: DYNAMIC_OPTIONAL_SCRIPT_ID,
-      matches: activeOptionalMatches,
-      js: ['content.js'],
-      allFrames: false,
-      runAt: 'document_end',
-      persistAcrossSessions: true
+      const scriptDef: chrome.scripting.RegisteredContentScript = {
+        id: scriptId,
+        matches,
+        js: ['content.js'],
+        allFrames,
+        runAt: 'document_end',
+        persistAcrossSessions: true
+      };
+      if (isReg && chrome.scripting.updateContentScripts) {
+        await chrome.scripting.updateContentScripts([scriptDef]);
+      } else {
+        if (isReg) {
+          await chrome.scripting.unregisterContentScripts({ ids: [scriptId] });
+        }
+        await chrome.scripting.registerContentScripts([scriptDef]);
+      }
     };
 
-    if (isRegistered && chrome.scripting.updateContentScripts) {
-      await chrome.scripting.updateContentScripts([scriptDef]);
-    } else {
-      if (isRegistered) {
-        await chrome.scripting.unregisterContentScripts({ ids: [DYNAMIC_OPTIONAL_SCRIPT_ID] });
-      }
-      await chrome.scripting.registerContentScripts([scriptDef]);
-    }
+    await syncGroup(DYNAMIC_OPTIONAL_SCRIPT_ID, topFrameMatches, false);
+    await syncGroup(DYNAMIC_OPTIONAL_SUBFRAME_SCRIPT_ID, subframeMatches, true);
     return activeOptionalMatches;
   } catch (err) {
     console.warn('[Syncine DynamicPermissions] 同步可選平台動態腳本失敗:', err);

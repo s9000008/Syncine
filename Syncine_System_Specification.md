@@ -171,12 +171,13 @@
 * 當 **房主**（或獲授權的 Guest）手動點擊觸發 `play`、`pause`、`seek`（拖曳進度條）時，Content Script 捕捉事件並立即發送。
 * **觀眾端收到此明確操作指令後，必須無視時間差距，立即強制執行狀態與進度同步。**
 
-#### 4.2.2 被動定時心跳同步（5 秒容差與單程延遲補償）
+#### 4.2.2 被動定時心跳同步（5 秒容差帶與單程延遲補償）
 * **房主端**：每隔 3 秒（`Heartbeat_Interval`），自動獲取影片 `video.currentTime`，連同當前時間戳 `timestamp` 進行心跳廣播。
+* **容差帶與觸發閾值定義**：系統設計目標為將觀眾與房主體感誤差穩定控制在 **5 秒容差帶**內；為預留網路傳輸抖動與解碼器緩衝裕度，客戶端實作之被動心跳強制校準觸發閾值設定為 **`3 秒`（`timeDiff > 3`）**，確保拉偏後穩定收斂至 `<= 3.0s`，同時對 `< 3s` 微幅偏移不強制跳針。
 * **觀影者端**：收到心跳廣播後，結合單程網路延遲（Ping 值補償）執行以下判斷演算法：
 
 ```typescript
-// AI 實作：5秒容差與延遲補償虛擬碼
+// AI 實作：5 秒容差帶（實作觸發閾值 timeDiff > 3）與延遲補償虛擬碼
 const serverSentTime = message.data.currentTime;
 const serverPaused = message.data.paused !== undefined ? message.data.paused : (message.data.action === 'PAUSE');
 const clientReceiveTimestamp = Date.now();
@@ -228,7 +229,7 @@ if (message.data.action !== 'HEARTBEAT' || timeDiff > 3) {
 為避免前導／插播廣告（IMA、DAI、SSAI、平台內建廣告層）破壞同步進度，系統實作四層廣告防禦與自動回拉狀態機：
 1. **多平台防誤判廣告偵測 (`detectVisibleAdPlaying`)**：
    - 除 YouTube、Niconico、巴哈姆特動畫瘋外，宣告式適配器全面支援 `adContainerSelector` 與 `adIndicatorSelector`（涵蓋 Twitch、LINE TV、iQIYI、Crunchyroll、LiTV、Dailymotion、Youku、騰訊視頻、芒果TV、ABEMA、TVer、CHZZK、SOOP、TVING、Viu、Vidio、meWATCH、TrueID、JioHotstar、SonyLIV、ZEE5、Tubi、Pluto TV、Viki、SBS On Demand、TVNZ+、ITVX、Channel 4、Joyn、RaiPlay、Globoplay、ViX、Mercado Play 等）。
-   - 嚴格核驗廣告元素可見性（`offsetWidth > 0 && offsetHeight > 0`、`display !== 'none'`、`visibility !== 'hidden'`）；若僅殘留廣告狀態 class 但主正片 `<video>` 已具來源且持續播放，則不誤判為廣告。
+   - 嚴格核驗廣告元素可見性（`offsetWidth > 0 && offsetHeight > 0`、`display !== 'none'`、`visibility !== 'hidden'`）；若僅殘留廣告狀態 class 但主正片 `<video>` 已具來源且持續播放，則不誤判為廣告。針對實網串流平台底線命名變體（如 LiTV `.ima_container`、`.house_ad_container`、`.ad_impression`、`video.house_video` 及 Dailymotion `video.ad-video`），`isAdVideoElement()` 與適配器 `adContainerSelector` 須同步納入過濾，且不得將廣告結束後仍常駐於播放器外層之曝光標記（如 `.linear_ad_impression`）列入 `adIndicatorSelector`，防止正片啟動後永久誤判廣告中。
 2. **廣告期間全事件靜默隔離（含 `broadcastSeek` 封堵）**：
    - 當 `isCurrentPlatformAdPlaying() === true` 時，強制靜音 `startHeartbeat()`、`applySyncState()`、`play`、`pause` 與 **`broadcastSeek()`**，杜絕點擊「略過廣告」或廣告切換回正片瞬間把 `0:00` 誤廣播給全房。
 3. **廣告結束瞬間自動重拉／重推 (`wasAdPlaying: true → false`)**：
@@ -270,7 +271,9 @@ if (!isUrlAllowed(cleanTargetUrl, allowHttp, unlocked)) {
   * **愛奇藝 (iQIYI)**：`iq.com/play/<slug>` 白名單與正規化完整支援 URL 編碼（`%XX` 中文片名）與 `.` 字元且精準錨定路徑段，杜絕截斷為 404 死連結；識別碼優先提取尾段固定影片 ID（8 碼以上英數）確保跨語系同片一致；`iqiyi.com` 區分並保留 `v_<id>.html` 與 `a_<id>.html` 前綴。
   * **Apple TV+**：保留 `?episodeId=` 查詢參數於識別碼與標準網址，確保 `/show/` 覆蓋層換集正確區分不同集數；單部電影 `/movie/` 不再因 `umc.cmc.` 誤開自動連播。
   * **CATCHPLAY+**：保留區域路徑前綴（如 `/tw/`、`/id/`、`/sg/`）與 `?ep=` 集數參數。
-  * **KKTV**：`/play/<id>` 完整支援含 `-` 與 `_` 之劇集識別碼，杜絕截斷。
+  * **BINGE**：`/shows/show-<slug>!<id>`、`/movies/movie-<slug>!<id>` 與 `/player/<id>` 完整支援含 `!`、`-` 與 `_` 之劇集識別碼，杜絕不同尾碼截斷碰撞。
+  * **SOOP**：同時支援韓國本土網域 `sooplive.co.kr` 與海外自動重導向國際網域 `sooplive.com`（含 `vod.*`、`play.*`、`ch.*`、`www.*`），跨網域同影片輸出一致識別碼（如 `soop:vod:<id>`），確保韓台跨區同房觀影不發生重導向迴圈。
+  * **ZEE5 / ITVX / Mercado Play 多段式劇集識別碼**：完整保留劇集子路徑尾段（如 ZEE5 `/tv-shows/details/<show>/<showId>/<epSlug>/<epId>`、ITVX `/watch/<show>/<progId>/<epId>`、Mercado Play `/assistir/<show>/<ep>`），杜絕僅擷取首段節目代碼導致同劇不同集數識別碼碰撞。
   * **Twitch**：`platforms.ts` 與 `protocol.ts` 共用同一份系統保留路徑排除清單（含 `downloads`、`wallet`、`subscriptions`、`inventory`、`drops`、`moderator`），且 `/clip/<id>` 容許尾斜線 `/`。
 * **安全白名單零繞過原則 (`isUrlAllowed`)**：正式支援平台必須同時滿足 `getPlatformByUrl`（對小寫正規化 `url.href` 執行 `whitelistPatterns` 嚴格子網域驗證，容許大寫 Scheme/Host），徹底移除 `|| matched.matchUrl(...)` 短路漏洞，防範未列於 Manifest 之子網域繞過。
 * **通用與候選平台參數保護 (`buildCleanGenericUrl`)**：針對依賴查詢參數定位劇集之平台（如 `?id=`、`?ep=`），精準剝離常見廣告追蹤參數（`utm_*`, `fbclid`, `gclid`, `spm*`, `from*`, `track*`, `tctx`, `ref`, `share*`），同時完整保留非追蹤之必要業務參數。
@@ -298,12 +301,12 @@ if (!isUrlAllowed(cleanTargetUrl, allowHttp, unlocked)) {
 #### 5.3.1 嚴格條件化生效守衛 (Strict Conditional Guard)
 為杜絕一般獨立單部影片因非預期導航產生誤跳轉，跳轉同步必須滿足嚴格的條件閘道：
 1. **畫面能力偵測 (`isPlaylistOrEpisodeSupported()`)**：
-   - 僅當當前頁面或播放器具備「播放清單、分集選集抽屜、或可用的上下集按鈕」時，方判定為支援環境。
+   - 僅當當前頁面或播放器具備「播放清單、分集選集抽屜、或可用的上下集按鈕」時，方判定為支援環境。宣告式適配器之 `playlistPathOrSearchCheck` 僅限用於「純影集／清單專屬路由標記」（如 `?list=`、`?p=`、`?playlist=`、`?episodeId=`、`/tv-shows/`、`/shows/`、`/episodes/`、TVING `/player/E<id>`、ITVX 三段劇集路徑等）；凡單部電影與影集共用相同播放路徑前綴（如 `/watch/`、`/video/`、`/player/`、`/play/`、`/v/`）之平台，一律以即時 DOM 探測 (`playlistDomSelector`) 判定，杜絕單部電影於片尾 `ended` 時誤開自動連播。
    - 若為普通單支影片（無清單、無選集），此判定回傳 `false`，系統保持純進度同步，不觸發換片廣播。
 2. **行為捕捉時間戳記 (`markPlaylistActionTriggered`) 與 MPA / 跨 Frame 意圖保留**：
    - 在捕獲階段 (Capture phase) 監聽使用者的換集／清單點擊行為（透過 `e.composedPath()` 穿透 Open Shadow DOM，突破 Disney+ 與 Apple TV+ 的事件 retargeting），並記錄時間戳記 `lastPlaylistActionTime` 與來源頁支援狀態。
    - 當影片播放完畢觸發 `<video>` 的 `ended` 事件且當前處於清單／影集頁面時，自動登記換集信號（時間窗口有效期 15 秒）。
-   - **MPA 跨頁與 Crunchyroll 跨 Frame 意圖保留**：透過 `BG_MARK_PLAYLIST_INTENT` 將換集意圖暫存於 Background 專屬 `chrome.storage.session`（TTL 15 秒、綁定 `tabId` 與 `roomId`，不對 Content Script 開放 `chrome.storage.session` 以保護 `resumeToken`），使巴哈姆特動畫瘋等整頁重載平台於新頁面載入完成後可自 `GET_ROOM_STATE` 還原換集意圖並自動廣播；同時支援 Crunchyroll `static.crunchyroll.com` 子框架將點擊與 `ended` 意圖同步回頂層頁面，並由 Background 監聽 `chrome.tabs.onUpdated` 的 `changeInfo.url` 即時推送 `CS_PARENT_URL_UPDATED` 維持 `parentTabUrl` 最新。
+   - **MPA 跨頁與 Crunchyroll / Dailymotion 跨 Frame 意圖保留**：透過 `BG_MARK_PLAYLIST_INTENT` 將換集意圖暫存於 Background 專屬 `chrome.storage.session`（TTL 15 秒、綁定 `tabId` 與 `roomId`，不對 Content Script 開放 `chrome.storage.session` 以保護 `resumeToken`），使巴哈姆特動畫瘋等整頁重載平台於新頁面載入完成後可自 `GET_ROOM_STATE` 還原換集意圖並自動廣播；同時支援 Crunchyroll `static.crunchyroll.com` 與 Dailymotion `geo.dailymotion.com` 播放器子框架將點擊與 `ended` 意圖同步回頂層頁面，並由 Background 監聽 `chrome.tabs.onUpdated` 的 `changeInfo.url` 即時推送 `CS_PARENT_URL_UPDATED` 維持 `parentTabUrl` 最新。
 3. **雙重門檻**：網址切換時，必須符合 `currentVideoId !== roomVideoId` 且為「首次影片鎖定 (`isInitialVideoLock`)」或「15 秒內有效換集操作且來源頁或目標頁具備清單／選集支援 (`hasSupport || confirmedSupported`)」，方會啟動廣播。
 
 #### 5.3.2 房主本地無重整與全房無縫跳轉 (Host Seamless Navigation)
@@ -351,9 +354,9 @@ if (isAlreadyOnVideo) {
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        權限宣告與支援名單解耦分層                        │
 ├────────────────────────────────────────────────────────────────────────┤
-│ 1. 廣義權限預授權層 (Manifest Level)                                  │
-│    manifest.json 中的 host_permissions 與 content_scripts.matches      │
-│    一次性宣告所有現行 (18個) 與潛在候選 (8個) 合法串流影音網域          │
+│ 1. 雙層零擴權宣告層 (Manifest Level)                                  │
+│    manifest.json 採靜態 host_permissions (23 站，只減不增)             │
+│    ＋ 動態 optional_host_permissions (42 站按需授權)，共 65 大串流網域 │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 2. 中央平台登錄表 (Central Platform Registry - shared/platforms.ts)   │
 │    單一宣告式 PLATFORM_REGISTRY（含 domains, enabled, supportTier）    │
@@ -370,12 +373,12 @@ if (isAlreadyOnVideo) {
 - **痛點**：Chrome 擴充套件若在版本更新中於靜態 `host_permissions` 新增先前未宣告之 Host，Chrome 會自動停用擴充套件並彈出高警示權限確認框。
 - **v2.14.0 雙層零擴權架構**：
   1. **靜態預授權層（23 站，只減不增）**：既有 17 站（移除停運之 KKTV）＋ 6 站預授權轉正（LiTV、Bilibili 國際版、Dailymotion、WeTV、Peacock、Paramount+）；同步移除停運／退場之 `kktv.me`、`hbogoasia.*`、`hulu.com`，靜態權限較 `v2.13.0` 更精簡。
-  2. **動態按需授權層（42 站，`optional_host_permissions`）**：全球 9 大區域新增平台統一宣告於 `manifest.json` 之 `optional_host_permissions`（精確 HTTPS Origin，嚴禁 `<all_urls>`）。更新時 **100% 靜默無警告**；當使用者造訪任一按需授權平台開啟 Popup 時，Popup 偵測 `chrome.permissions.contains` 尚未授權即顯示「一鍵啟用此平台同步授權」按鈕，點擊於 User Gesture 內同步調用 `chrome.permissions.request({ origins })`，核准後由 `extension/src/background/modules/dynamicPermissions.ts` 執行 `chrome.scripting.registerContentScripts`（`id: 'syncine-opt-platforms'`、`js: ['content.js']`、`persistAcrossSessions: true`）持久化註冊並立即熱注入當前分頁，無須重新整理網頁即可開始同步。
+  2. **動態按需授權層（42 站 ＋ Dailymotion 跨域播放器子框架 `geo.dailymotion.com`，`optional_host_permissions`）**：全球 9 大區域新增平台與跨域播放器專用子網域（如 `https://geo.dailymotion.com/*`，避免新增靜態權限觸發更新停用警告）統一宣告於 `manifest.json` 之 `optional_host_permissions`（精確 HTTPS Origin，嚴禁 `<all_urls>`）。更新時 **100% 靜默無警告**；當使用者造訪任一需補充按需授權之平台開啟 Popup 時，Popup 偵測 `chrome.permissions.contains` 尚未授權即顯示「一鍵啟用此平台同步授權」按鈕，點擊於 User Gesture 內同步調用 `chrome.permissions.request({ origins })`，核准後由 `extension/src/background/modules/dynamicPermissions.ts` 執行 `chrome.scripting.registerContentScripts`（頂層站點註冊於 `id: 'syncine-opt-platforms'` 且 `allFrames: false`；專用播放器子網域如 `geo.dailymotion.com` 隔離註冊於 `id: 'syncine-opt-subframes'` 且 `allFrames: true`、`persistAcrossSessions: true`）持久化註冊並立即熱注入當前分頁，無須重新整理網頁即可開始同步。
 
 #### 5.4.2 中央平台登錄表 (`shared/platforms.ts`) 與支援分級規範
 前後端共用 `shared/platforms.ts` 單一真理來源（後端 `server/src/shared/platforms.ts` 與根目錄位元組級同步）。每個平台定義須標註 `supportTier: 'VERIFIED' | 'BETA'`、`accessType: 'FREE' | 'PAID'`、`region: PlatformRegion`（`GLOBAL` / `GREATER_CHINA` / `JAPAN` / `KOREA` / `SEA` / `INDIA` / `ANZ` / `EUROPE` / `LATAM`）與 `permissionMode?: 'STATIC' | 'OPTIONAL'`：
-- **`VERIFIED`（正式驗證支援，共 7 個）**：免費平台（YouTube、Bilibili、Niconico、Vimeo、Twitch）與付費平台（Netflix、巴哈姆特動畫瘋）。
-- **`BETA`（實驗性支援，共 58 個）**：涵蓋 16 個靜態預授權平台與 42 個按需動態授權全球平台；Popup 展開清單提供區域快速篩選膠囊與限高捲動網格，確保 380px 寬度清晰好讀。
+- **`VERIFIED`（正式驗證支援，共 7 個）**：YouTube、Netflix、Bilibili、巴哈姆特動畫瘋、Niconico、Vimeo、Twitch。
+- **`BETA`（實驗性支援，共 58 個）**：涵蓋 16 個靜態預授權平台與 42 個按需動態授權全球平台；Popup 展開清單採限高捲動三欄網格直接完整呈現全數實驗性平台（不設地區分類篩選列），確保 380px 寬度清晰好讀。
 - **`HIGH_RISK_STREAMING_CATALOG` (非官方／高風險影視清單)**：包含 `Anime1.me`、Gimy 劇迷、楓林網等盜版／高風險網站；完全移出 `manifest.json` 靜態與可選授權清單，僅在手動啟用隱藏彩蛋且處於 `activeTab` 時供測試使用。
 - **單一衍生輔助查詢**：`shared/platforms.ts` 提供 `getActivePlatforms()`、`getVerifiedPlatforms()`、`getBetaPlatforms()`、`getOptionalPlatforms()` 與 `getPlatformOptionalOrigins(id)`。
 
@@ -392,7 +395,7 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
 
 #### 5.4.4 前後端雙重安全白名單與 SSRF 防禦
 - **客戶端 Background SW (`isUrlAllowed`)**：所有發起跳轉或廣播之 URL 先透過 `isPrivateOrInternalHost` 封鎖內網 IP 與特殊本機位址，並依 `https:`（或開發自訂環境允許之 `http:`）校驗 `isPlatformActive(targetUrl, unlocked)`。
-- **後端伺服器 (`isServerUrlAllowed`)**：中繼伺服器在 `CREATE_ROOM` 與 `REDIRECT_ROOM` 強制驗證 `https:`（開發例外可由統一函式判斷）、執行 `isPrivateOrInternalHost` SSRF 防禦，並放行 `isPlatformPermitted(targetUrl)`（18 大正式 + 8 大預授權候選平台）或當 `allowUniversal === true` 時經 `isUniversalSupportedUrl(url, allowHttp)` 驗證為公開合法之 HTTP(S) 網址。
+- **後端伺服器 (`isServerUrlAllowed`)**：中繼伺服器在 `CREATE_ROOM` 與 `REDIRECT_ROOM` 強制驗證 `https:`（開發例外可由統一函式判斷）、執行 `isPrivateOrInternalHost` SSRF 防禦，並放行 `isPlatformPermitted(targetUrl)`（65 大已註冊正版串流平台：23 靜態 ＋ 42 按需授權）或當 `allowUniversal === true` 時經 `isUniversalSupportedUrl(url, allowHttp)` 驗證為公開合法之 HTTP(S) 網址。
 
 #### 5.4.5 控制面板 (Popup UI) 二元狀態原則與支援分級展示
 1. **針對未啟用候選網站 (`enabled: false`) 嚴格維持二元狀態 (Strict Bi-State)**：
@@ -400,12 +403,12 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
    - 不得展示黃燈或「即將推出／籌備中」特權標籤，一律退回標準未支援之紅燈警告，避免干擾使用者判斷。
 2. **針對已啟用平台 (`enabled: true`) 實施明確之分級展示**：
    - 頂部狀態列：維持綠燈 `支援` 徽章；若當前分頁命中 `supportTier === 'BETA'` 平台，於狀態列附加 `Beta` 輔助標籤以校準使用者預期。
-   - 展開式「支援清單」面板 (`supported-platforms-panel`)：分為 **「正式驗證支援 (7)」** 與 **「實驗性支援 Beta (11)」** 兩大區塊呈現，並於 Beta 區塊附註相容性回報引導，完整串接第 5.6 節 `PLATFORM_COMPAT` 問題回報機制。
+   - 展開式「支援清單」面板 (`supported-platforms-panel`)：分為 **「正式驗證支援 (7)」** 與 **「實驗性支援 Beta (58)」** 兩大區塊呈現，僅展示平台名稱、分級 (`Beta`) 與一次性按需授權提示（不顯示免費／付費標籤），並於 Beta 區塊附註相容性回報引導，完整串接第 5.6 節 `PLATFORM_COMPAT` 問題回報機制。
 
 #### 5.4.6 隱藏測試彩蛋 (Triple-Click Easter Egg) 與通用影片方案 (Generic Fallback)
 為便於內部測試與先導體驗，系統實裝隱藏式全開開關：
 1. **版本號 3 次連擊觸發**：使用者於 Popup 控制面板右上角之版本號標籤連續點擊 3 次，即可切換儲存旗標 `syncine_unlock_candidates`。
-2. **全開預授權與通用模式**：解鎖狀態下，8 大預授權候選串流平台（LiTV、WeTV、Bilibili 國際版、Dailymotion、Hulu、Peacock、Paramount+、HBO GO）與手動透過 `activeTab` 點擊開啟之非官方站台（如 Anime1.me）轉為通用同步支援；背景自動分頁跳轉僅在具備 `activeTab` 手勢或預授權網域下生效。
+2. **非官方站台通用測試模式**：解鎖狀態下，針對未列入正式授權清單且透過 `activeTab` 手動開啟之非官方／高風險站台（`HIGH_RISK_STREAMING_CATALOG`，如 Anime1.me）開放通用 HTML5 `<video>` 同步測試；背景自動分頁跳轉僅在具備 `activeTab` 手勢或已獲授權網域下生效。
 3. **標準影片通用方案 (`findGenericVideoElement`)**：針對通用支援網站，Content Script 自動以 HTML5 `<video>` 元素的可見面積、播放時長與已載入來源進行智能探測，並調用原生 `play()`, `pause()`, `currentTime` 執行標準同步控制。
 
 ### 5.5 跨平台原生播放器安全控制適配器 (Cross-Platform Native Player Bridge Specification)
@@ -543,7 +546,6 @@ Content Script 採模組化 `VideoPlatformAdapter` 架構（`extension/src/conte
 | **Prime Video** (`prime`) | `[data-testid="next-episode-button"], .next-episode, .dv-player-next-episode, .nextUpCard, [data-testid*="episode-list"], [data-automation-id*="ep-"]` | `[data-testid="next-episode-button"], .next-episode, .dv-player-next-episode, .nextUpCard, [data-testid*="episode-list"] a, [data-automation-id*="ep-"], [data-testid="episode-item"], [aria-label*="Next Episode" i], [aria-label*="下一集"]` |
 | **MyVideo** | `.episode-item, .episode_list, .drama-episode, .season-list` | `.episode-item, .drama-episode, .season-list a, .episode_list a` |
 | **LINE TV** | `.eps-item, .ep-btn, [data-testid="next-episode"], .episode_li, .eps_item` | `.eps-item, .ep-btn, [data-testid="next-episode"], .episode_li, .eps_item` |
-| **KKTV** | `.play-series-item, .next-episode-btn, .series-item, [data-testid*="next-episode"]` | `.play-series-item, .next-episode-btn, .series-item, [data-testid*="next-episode"]` |
 | **Crunchyroll** | `[data-t="next-episode-btn"], .playable-card, [data-t="episode-card"], .next-episode-btn` | `[data-t="next-episode-btn"], .playable-card, [data-t="episode-card"], .next-episode-btn` |
 | **遠傳 friDay 影音** | `.episode-item, .drama-item, .item-episode, [data-episode]` | `.episode-item, .drama-item, .item-episode, [data-episode]` |
 | **Max (HBO Max)** | `[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode"]` | `[data-testid*="next-episode"], [data-testid*="up-next"], [aria-label*="Next Episode"]` |
@@ -763,7 +765,7 @@ export interface NavigateToRoomVideoRes {
 5. **控制面板多語系文字自適應與懸停提示 (UI Text Truncation & Hover Tooltip)**：
    - 針對 380px 面板寬度精簡各語系分頁提示文案，避免固定寬度下字串截斷，並搭配 HTML `title` 懸停提示呈現完整說明。
 6. **網站支援燈號狀態指示、內建支援清單與商店導流系統 (Site Support Traffic Light, Built-in Platform List & Store Feedback)**：
-   - **單一真理來源燈號標記与可展開支援清單**：全面以 `platforms.ts` 中央註冊表判定支援狀態，當目前分頁為 18 大正式支援平台（或彩蛋解鎖之通用模式平台）之有效播放頁時顯示高亮綠燈與 `[支援]` 徽章；其餘頁面一律顯示紅燈與 `[不支援]` 徽章。點擊分頁狀態橫幅可展開套件內建之「主要支援網站清單」面板（動態列出 18 大正式支援平台並高亮當前所在平台）。
+   - **單一真理來源燈號標記與可展開支援清單**：全面以 `platforms.ts` 中央註冊表判定支援狀態，當目前分頁為 65 大正式支援平台（或彩蛋解鎖之通用模式平台）之有效播放頁時顯示高亮綠燈與 `[支援]` 徽章；其餘頁面一律顯示紅燈與 `[不支援]` 徽章。點擊分頁狀態橫幅可展開套件內建之「支援網站分級清單」面板（動態列出正式驗證 7 站與實驗性 Beta 58 站並高亮當前所在平台）。
    - **版本號游標懸停提示 (Version Badge Hover Hint)**：當游標移至面板頂部版本號徽章時，即時於介面文字與懸停提示 (`versionHoverHint`) 顯示「連點 3 下可切換實驗性通用網站支援模式」之操作指引。
    - **官方商店導流**：點擊面板底部引擎支援標籤（`Syncine • YouTube / Netflix / Bilibili 與更多`），導向官方純淨 Chrome 線上應用程式商店頁面（不含任何個人帳號或語系尾綴參數）。
    - **左下角空間極簡化問題回報按鈕**：面板左下角配置低侵入性「`問題回報`」按鈕，並依第 5.6.4 節規格提供分類分流（`PLATFORM_COMPAT` / `SYNC_BEHAVIOR` / `P2P_CONNECTION`）與多情境快捷進入點，統一導向 GitHub Issue 並自動整合本機脫敏診斷報告。
@@ -891,7 +893,7 @@ export interface NavigateToRoomVideoRes {
 
 ## 13. 自動化實網 E2E 測試驗收規格 (Live Platform E2E Verification Standard)
 
-為防止串流平台 DOM 改版造成選擇器失效或同步回歸，專案於 `extension/e2e/` 建立「真實雙瀏覽器（Host ＋ Guest）載入 `extension/dist` 開啟實網串流頁」自動化驗收套件，第一階段完整覆蓋 5 大免費支援網站（`youtube`、`bilibili`、`vimeo`、`twitch`、`niconico`）。
+為防止串流平台 DOM 改版造成選擇器失效或同步回歸，專案於 `extension/e2e/` 建立「真實雙瀏覽器（Host ＋ Guest）載入 `extension/dist` 開啟實網串流頁」自動化驗收套件（支援 `--record` 雙視窗並列 WebCodecs VP8 `.webm` 實況錄影留存），涵蓋全數 8 大靜態預授權免費支援網站（`youtube`、`bilibili`、`vimeo`、`twitch`、`niconico`、`dailymotion`、`litv`、`bilibili_tv`）以及按需授權免費平台實機巡檢。
 
 ### 13.1 同步能力分級驗收準則 (L1 ~ L7)
 | 等級 | 項目 | 驗收基準 |

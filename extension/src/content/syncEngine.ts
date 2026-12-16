@@ -26,9 +26,11 @@ import {
 
 const hasDom = typeof window !== 'undefined' && typeof document !== 'undefined';
 
-// 頂層視窗防禦守衛 (防止注入廣告/沙盒 iframe；僅特例放行 Crunchyroll 官方 Vilos 播放器專用子框架)
+// 頂層視窗防禦守衛 (防止注入廣告/沙盒 iframe；僅特例放行 Crunchyroll Vilos 與 Dailymotion 官方播放器專用子框架)
 const isTopFrame = hasDom ? window.self === window.top : false;
-const isAllowedPlayerFrame = hasDom ? window.location.hostname === 'static.crunchyroll.com' : false;
+const isAllowedPlayerFrame = hasDom
+  ? window.location.hostname === 'static.crunchyroll.com' || window.location.hostname === 'geo.dailymotion.com'
+  : false;
 const isEligibleFrame = isTopFrame || isAllowedPlayerFrame;
 let parentTabUrl = isAllowedPlayerFrame && hasDom ? document.referrer || '' : '';
 

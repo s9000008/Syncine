@@ -11,8 +11,9 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
   {
     id: 'litv',
     hostnames: ['litv.tv'],
-    videoSelector: '.video-js video, video.vjs-tech, #player video, .player-container video',
-    adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
+    videoSelector:
+      '#mainPlayerSection video.vjs-tech:not(.house_video), .litv-player video.vjs-tech:not(.house_video), .video-js:not(.house_video) > video.vjs-tech, #player video, .player-container video',
+    adContainerSelector: '.ima_container, .ima-ad-container, .house_ad_container, [class*="ad-container" i], [class*="ad_container" i]',
     adIndicatorSelector: '.vjs-ad-playing, [class*="ad-countdown" i], [class*="adSkip" i]',
     playlistPathOrSearchCheck: (loc) => loc.search.includes('content_id='),
     playlistDomSelector: '.episode-list, .ep-list, [class*="episode" i], [class*="next-ep" i]',
@@ -44,8 +45,8 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
   {
     id: 'dailymotion',
     hostnames: ['dailymotion.com'],
-    videoSelector: '#dmp_Video, .dmp_VideoView video, .player video, video',
-    adContainerSelector: '.dmp_AdvertisingModule video, [class*="ad-container" i]',
+    videoSelector: 'video#video:not(.ad-video), #dmp_Video, .dmp_VideoView video, .player video, video:not(.ad-video)',
+    adContainerSelector: 'video.ad-video, .dmp_AdvertisingModule video, [class*="ad-container" i]',
     adIndicatorSelector: '.dmp_AdvertisingModule .dmp_AdCountdown, .dmp_SkipAdButton, [class*="ad_countdown" i]',
     playlistPathOrSearchCheck: (loc) => loc.search.includes('playlist='),
     playlistDomSelector: '.playlist-container, [data-testid="next-video"], [aria-label*="Next" i]',
@@ -58,7 +59,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.playback-container video, [data-testid="video-player"] video, video',
     adContainerSelector: '[data-testid*="ad-container" i], [class*="ad-overlay" i]',
     adIndicatorSelector: '[data-testid="ad-countdown"], [class*="ad-countdown" i], [class*="ad-badge" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.includes('/watch/playback/'),
     playlistDomSelector: '[data-testid*="next-episode" i], [data-testid*="up-next" i], [aria-label*="Next Episode" i]',
     playlistClickSelector: '[data-testid*="next-episode" i], [data-testid*="up-next" i], [aria-label*="Next Episode" i]',
     playlistClickLabel: 'Peacock Next Episode Click'
@@ -114,7 +114,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.vjs-tech, #vmplayer_html5_api, .vmp-player video, video',
     adContainerSelector: '.ima-ad-container, .vjs-ad-container',
     adIndicatorSelector: '.vjs-ad-playing, .vmp-ad-overlay, [class*="ad-countdown" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/videos/'),
     playlistDomSelector: '[data-testid*="next-episode" i], .vmp-next-episode, [class*="episode-list" i] a',
     playlistClickSelector: '[data-testid*="next-episode" i], .vmp-next-episode, [class*="episode-list" i] a',
     playlistClickLabel: 'Rakuten Viki Next/Episode Click'
@@ -137,7 +136,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '#ykPlayer video, .youku-film-player video, .h5-ext-layer video, video',
     adContainerSelector: '.h5-ext-layer [class*="ad" i], .spv_ad, [class*="ad-container" i]',
     adIndicatorSelector: '.spv_ad, .ad-skip, [class*="ad-countdown" i], [class*="ad_countdown" i], .h5-ext-layer [class*="skip" i]',
-    playlistPathOrSearchCheck: (loc) => /\/v_show\/id_/i.test(loc.pathname),
     playlistDomSelector: '.anthology-content, .pic-text-item, .kui-next-icon-0, [class*="anthology" i] a',
     playlistClickSelector: '.anthology-content a, .pic-text-item, .kui-next-icon-0, [class*="anthology" i] a',
     playlistClickLabel: 'Youku Episode/Next Click'
@@ -159,7 +157,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '#mgtv-player-wrap video, .mango-layer video, video',
     adContainerSelector: '.mango-ad-container, [class*="ad-video" i]',
     adIndicatorSelector: '.ad-skip, [class*="ad-countdown" i], [class*="skip-ad" i]',
-    playlistPathOrSearchCheck: (loc) => /^\/b\/[0-9]+\/[0-9]+\.html/i.test(loc.pathname),
     playlistDomSelector: '.episode-items, .play-list-item, .u-control-next, [class*="episode" i] a',
     playlistClickSelector: '.episode-items a, .play-list-item, .u-control-next, [class*="episode" i] a',
     playlistClickLabel: 'MangoTV Episode/Next Click'
@@ -194,7 +191,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     id: 'unext',
     hostnames: ['video.unext.jp'],
     videoSelector: '[class*="Player"] video, #player video, video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/play/'),
     playlistDomSelector: '[data-testid*="next-episode" i], [class*="NextEpisode" i], [class*="EpisodeList" i] a',
     playlistClickSelector: '[data-testid*="next-episode" i], [class*="NextEpisode" i], [class*="EpisodeList" i] a',
     playlistClickLabel: 'U-NEXT Episode/Next Click'
@@ -203,7 +199,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     id: 'danime',
     hostnames: ['animestore.docomo.ne.jp'],
     videoSelector: '#video, .playerArea video, video',
-    playlistPathOrSearchCheck: (loc) => loc.search.includes('partId='),
     playlistDomSelector: '.nextBtn, .prevBtn, .episodeList, [class*="next" i]',
     playlistClickSelector: '.nextBtn, .prevBtn, .episodeList a',
     playlistClickLabel: 'd Anime Store Episode/Next Click'
@@ -218,18 +213,16 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.webplayer-internal-video, #live_player_layout video, [class*="player_video"] video, video',
     adContainerSelector: '[class*="ad_container" i], [class*="video_ad" i]',
     adIndicatorSelector: '[class*="ad_skip" i], [class*="ad_countdown" i], [class*="ad_badge" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/video/'),
     playlistDomSelector: '[class*="next_video" i], [aria-label*="다음 동영상"], [aria-label*="Next" i]',
     playlistClickSelector: '[class*="next_video" i], [aria-label*="다음 동영상"], [aria-label*="Next" i]',
     playlistClickLabel: 'CHZZK Next Video Click'
   },
   {
     id: 'soop',
-    hostnames: ['sooplive.co.kr'],
+    hostnames: ['sooplive.co.kr', 'sooplive.com'],
     videoSelector: '#livePlayer, #afreecatv_player video, .player_area video, video',
     adContainerSelector: '#ad_area, [class*="ad_container" i]',
     adIndicatorSelector: '#ad_area .ad_skip, [class*="ad_countdown" i], [class*="ad_skip" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/player/'),
     playlistDomSelector: '.btn_next, [class*="playlist" i] a, [aria-label*="다음"]',
     playlistClickSelector: '.btn_next, [class*="playlist" i] a, [aria-label*="다음"]',
     playlistClickLabel: 'SOOP Next/Playlist Click'
@@ -240,7 +233,7 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.player-container video, #player video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '[class*="ad-countdown" i], [class*="ad-skip" i], [class*="ad_badge" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/player/'),
+    playlistPathOrSearchCheck: (loc) => /^\/player\/E[0-9A-Za-z]+/i.test(loc.pathname),
     playlistDomSelector: '[class*="next-episode" i], [class*="episode-list" i] a, [aria-label*="다음 화"]',
     playlistClickSelector: '[class*="next-episode" i], [class*="episode-list" i] a, [aria-label*="다음 화"]',
     playlistClickLabel: 'TVING Episode/Next Click'
@@ -258,7 +251,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     id: 'coupangplay',
     hostnames: ['coupangplay.com'],
     videoSelector: '.video-js video, video.vjs-tech, [data-testid="video-player"] video, video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/play/'),
     playlistDomSelector: '[data-testid*="next-episode" i], [class*="nextEpisode" i], [aria-label*="다음 화"]',
     playlistClickSelector: '[data-testid*="next-episode" i], [class*="nextEpisode" i], [aria-label*="다음 화"]',
     playlistClickLabel: 'Coupang Play Episode/Next Click'
@@ -273,7 +265,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.vjs-tech, #viu-player video, .player-wrapper video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '.vjs-ad-playing, [class*="ad-countdown" i], [class*="ad-skip" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.includes('/vod/'),
     playlistDomSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Next" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Next" i]',
     playlistClickLabel: 'Viu Episode/Next Click'
@@ -284,7 +275,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.vjs-tech, #vod-player video, .video-js video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '.vjs-ad-playing, [class*="ad-countdown" i], [class*="ad-skip" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/watch/'),
     playlistDomSelector: '.episode-list a, [class*="next-episode" i], [data-testid*="next-episode" i]',
     playlistClickSelector: '.episode-list a, [class*="next-episode" i], [data-testid*="next-episode" i]',
     playlistClickLabel: 'Vidio Episode/Next Click'
@@ -295,7 +285,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.player-container video, video.vjs-tech, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '.vjs-ad-playing, [class*="ad-countdown" i], [class*="ad-badge" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/watch/'),
     playlistDomSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Next Episode" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Next Episode" i]',
     playlistClickLabel: 'meWATCH Episode/Next Click'
@@ -317,7 +306,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.video-js video, video.vjs-tech, [class*="player" i] video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '.vjs-ad-playing, [class*="ad-countdown" i]',
-    playlistPathOrSearchCheck: (loc) => /\/(?:watch|video)\//i.test(loc.pathname),
     playlistDomSelector: '[class*="episode" i] a, [class*="next-episode" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next-episode" i]',
     playlistClickLabel: 'iWantTFC Episode/Next Click'
@@ -367,7 +355,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     id: 'stan',
     hostnames: ['stan.com.au'],
     videoSelector: '.player__video, [data-testid="video-player"] video, video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.includes('/programs/'),
     playlistDomSelector: '[data-testid*="next-episode" i], .up-next, [aria-label*="Next Episode" i]',
     playlistClickSelector: '[data-testid*="next-episode" i], .up-next, [aria-label*="Next Episode" i]',
     playlistClickLabel: 'Stan Next Episode Click'
@@ -421,7 +408,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     hostnames: ['bbc.co.uk'],
     videoSelector: '#smphtml5iframe video, smp-toucan-player video, .p_videoPlayer video, video',
     useDeepShadowDom: true,
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/iplayer/episode/'),
     playlistDomSelector: '.play-cta, [data-bbc-content-label*="next" i], .episode-item a',
     playlistClickSelector: '.play-cta, [data-bbc-content-label*="next" i], .episode-item a',
     playlistClickLabel: 'BBC iPlayer Episode/Next Click'
@@ -432,7 +418,7 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '[data-testid="video-player"] video, .player-container video, video',
     adContainerSelector: '[data-testid*="ad-container" i], [class*="ad-container" i]',
     adIndicatorSelector: '[data-testid*="ad-countdown" i], [class*="ad-countdown" i], [class*="ad-badge" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/watch/'),
+    playlistPathOrSearchCheck: (loc) => /^\/watch\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+/i.test(loc.pathname),
     playlistDomSelector: '[data-testid*="next-episode" i], [class*="episode" i] a, [aria-label*="Next Episode" i]',
     playlistClickSelector: '[data-testid*="next-episode" i], [class*="episode" i] a, [aria-label*="Next Episode" i]',
     playlistClickLabel: 'ITVX Episode/Next Click'
@@ -443,7 +429,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.all4-player video, #video-player video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '[class*="ad-countdown" i], [class*="ad-label" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.includes('/on-demand/'),
     playlistDomSelector: '[class*="episode" i] a, [class*="up-next" i], [aria-label*="Next Episode" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="up-next" i], [aria-label*="Next Episode" i]',
     playlistClickLabel: 'Channel 4 Episode/Next Click'
@@ -479,7 +464,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     id: 'rtveplay',
     hostnames: ['rtve.es'],
     videoSelector: '.video-js video, video.vjs-tech, #player video, video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/play/videos/'),
     playlistDomSelector: '[class*="episode" i] a, [class*="next" i], [aria-label*="Siguiente" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next" i], [aria-label*="Siguiente" i]',
     playlistClickLabel: 'RTVE Play Episode/Next Click'
@@ -491,7 +475,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     useDeepShadowDom: true,
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '[class*="ad-countdown" i], [class*="pubblicita" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/video/'),
     playlistDomSelector: '[class*="episode" i] a, [class*="next" i], [aria-label*="Prossimo" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next" i], [aria-label*="Prossimo" i]',
     playlistClickLabel: 'RaiPlay Episode/Next Click'
@@ -506,7 +489,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.clappr-player video, [data-player] video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '[class*="ad-countdown" i], [class*="ad-badge" i], [class*="advertising" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.startsWith('/v/'),
     playlistDomSelector: '[data-testid*="next-episode" i], [class*="episode" i] a, [aria-label*="Próximo episódio" i]',
     playlistClickSelector: '[data-testid*="next-episode" i], [class*="episode" i] a, [aria-label*="Próximo episódio" i]',
     playlistClickLabel: 'Globoplay Episode/Next Click'
@@ -517,7 +499,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '[data-testid="video-player"] video, .player-container video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '[class*="ad-countdown" i], [class*="ad-badge" i], [data-testid*="ad-label" i]',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.includes('/video/'),
     playlistDomSelector: '[data-testid*="next-episode" i], [class*="episode" i] a, [aria-label*="Siguiente episodio" i]',
     playlistClickSelector: '[data-testid*="next-episode" i], [class*="episode" i] a, [aria-label*="Siguiente episodio" i]',
     playlistClickLabel: 'ViX Episode/Next Click'
@@ -535,7 +516,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     videoSelector: '.vcp-player video, [class*="player" i] video, video',
     adContainerSelector: '.ima-ad-container, [class*="ad-container" i]',
     adIndicatorSelector: '[class*="ad-countdown" i], [class*="ad-badge" i], [class*="ad-skip" i]',
-    playlistPathOrSearchCheck: (loc) => /^\/(?:ver|assistir)\//i.test(loc.pathname),
     playlistDomSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Siguiente" i], [aria-label*="Próximo" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Siguiente" i], [aria-label*="Próximo" i]',
     playlistClickLabel: 'Mercado Play Episode/Next Click'
@@ -544,7 +524,6 @@ export const GLOBAL_ADAPTER_SPECS: readonly DeclarativeAdapterSpec[] = [
     id: 'clarovideo',
     hostnames: ['clarovideo.com'],
     videoSelector: '.player-container video, #video-player video, video',
-    playlistPathOrSearchCheck: (loc) => loc.pathname.includes('/player/'),
     playlistDomSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Siguiente" i]',
     playlistClickSelector: '[class*="episode" i] a, [class*="next-episode" i], [aria-label*="Siguiente" i]',
     playlistClickLabel: 'Claro video Episode/Next Click'

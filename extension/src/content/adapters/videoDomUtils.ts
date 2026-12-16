@@ -3,9 +3,12 @@
  */
 export function isAdVideoElement(v: HTMLVideoElement): boolean {
   try {
+    if (v.classList && (v.classList.contains('ad-video') || v.classList.contains('house_video'))) {
+      return true;
+    }
     return Boolean(
       v.closest(
-        '.ima-ad-container, [id*="ad-container" i], [class*="ad-container" i], [class*="VideoAd"], #nv_watch_VideoAdContainer, .ytp-ad-player-overlay'
+        '.ima-ad-container, .ima_container, .house_ad_container, .ad_impression, [id*="ad-container" i], [class*="ad-container" i], [class*="ad_container" i], [class*="VideoAd"], #nv_watch_VideoAdContainer, .ytp-ad-player-overlay'
       )
     );
   } catch {
