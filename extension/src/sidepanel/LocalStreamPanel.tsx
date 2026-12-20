@@ -446,18 +446,11 @@ export const LocalStreamPanel: React.FC<LocalStreamPanelProps> = ({
             <div className="space-y-2 pt-2 border-t border-sc-border">
               {snapshot.role === 'HOST' ? (
                 <>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-1.5 text-sc-text-muted">
+                  <div className="flex items-center justify-between text-[11px] text-sc-text-subtle">
+                    <span className="flex items-center gap-1.5">
                       <Shield className="w-3.5 h-3.5 text-sc-accent-text" />
-                      {t.roomUi.allowGuestControl}
+                      {lsLabels.hostOnlyControlBadge || '僅房主控制播放'}
                     </span>
-                    <input
-                      type="checkbox"
-                      checked={snapshot.allowGuestControl}
-                      onChange={(e) =>
-                        sendCommand({ action: 'TOGGLE_PERMISSION', allowGuestControl: e.target.checked })
-                      }
-                    />
                   </div>
                   {snapshot.peerTransfers.map((pt) => (
                     <div key={pt.peerId} className="space-y-1 text-[10px]">

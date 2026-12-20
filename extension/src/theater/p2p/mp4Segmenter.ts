@@ -1,7 +1,9 @@
 import { createFile } from 'mp4box';
-import { LocalStreamMseInitMeta, MseTrackDescriptor } from '../../types/protocol';
+import { LocalStreamMseInitMeta, MseTrackDescriptor, SubtitleCue } from '../../types/protocol';
 import { DEFAULT_BUFFER_AHEAD_SEC } from './bufferController';
 import { generateTransferId, resolveProgressiveMseMime } from './chunkProtocol';
+import { isEbmlHeader } from './mkvDemuxer';
+import { createMkvBufferedStreamSession } from './mkvTransmuxer';
 
 /**
  * Syncine 3.0.0 模式 2A：房主端按需零重編碼分段器 (MP4 -> fMP4 via mp4box / WebM Sliding Slice)
@@ -182,8 +184,12 @@ async function createMp4BoxSession(file: File, transferId: number): Promise<Host
   }
 
   if (selectedTracks.length === 0) {
+    if ((info.videoTracks || []).length > 0) {
+      throw new Error('ERR_MSE_VIDEO_CODEC_UNSUPPORTED');
+    }
     throw new Error('ERR_MSE_CONTAINER_UNSUPPORTED');
   }
+  const audioUnsupported = (info.audioTracks || []).length > 0 && !audioTrack;
 
   const initSegments = new Map<number, Uint8Array>();
   const initSegList: any[] = mp4boxFile.initializeSegmentation() || [];
@@ -234,7 +240,8 @@ async function createMp4BoxSession(file: File, transferId: number): Promise<Host
     fileSize: file.size,
     durationSec,
     tracks: selectedTracks,
-    targetBufferAheadSec: DEFAULT_BUFFER_AHEAD_SEC
+    targetBufferAheadSec: DEFAULT_BUFFER_AHEAD_SEC,
+    audioUnsupported: audioUnsupported || undefined
   };
 
   return {
@@ -297,10 +304,17 @@ async function createMp4BoxSession(file: File, transferId: number): Promise<Host
   };
 }
 
+export interface HostBufferedStreamOptions {
+  onEmbeddedSubtitleCues?: (cues: SubtitleCue[]) => void;
+}
+
 /**
- * 依據本地檔案格式建立按需分段串流會話（支援標準 MP4/M4V/MOV 與 WebM）
+ * 依據本地檔案格式建立按需分段串流會話（支援標準 MP4/M4V/MOV、WebM 與 MKV 即時無損重封裝）
  */
-export async function createHostBufferedStreamSession(file: File): Promise<HostBufferedStreamSession> {
+export async function createHostBufferedStreamSession(
+  file: File,
+  options: HostBufferedStreamOptions = {}
+): Promise<HostBufferedStreamSession> {
   const transferId = generateTransferId();
   const lowerName = (file.name || '').toLowerCase();
   const lowerMime = (file.type || '').toLowerCase();
@@ -311,7 +325,14 @@ export async function createHostBufferedStreamSession(file: File): Promise<HostB
     return createWebmSession(file, transferId, webmMime);
   }
 
-  // 2. MP4 / M4V / MOV 經由 mp4box 零重編碼轉 fMP4 滑動分段
+  // 2. MKV (Matroska) 純 TS EBML 增量解析＋無損重封裝 fMP4 / WebM
+  if (lowerMime.includes('matroska') || lowerName.endsWith('.mkv')) {
+    return createMkvBufferedStreamSession(file, transferId, {
+      onEmbeddedSubtitleCues: options.onEmbeddedSubtitleCues
+    });
+  }
+
+  // 3. MP4 / M4V / MOV 經由 mp4box 零重編碼轉 fMP4 滑動分段
   if (
     lowerMime.includes('mp4') ||
     lowerMime.includes('quicktime') ||
@@ -320,6 +341,20 @@ export async function createHostBufferedStreamSession(file: File): Promise<HostB
     lowerName.endsWith('.mov')
   ) {
     return createMp4BoxSession(file, transferId);
+  }
+
+  // 4. 檔頭魔數嗅探：副檔名缺失或誤標時仍識別 EBML (MKV/WebM)
+  if (file.size >= 4) {
+    try {
+      const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+      if (isEbmlHeader(head)) {
+        return createMkvBufferedStreamSession(file, transferId, {
+          onEmbeddedSubtitleCues: options.onEmbeddedSubtitleCues
+        });
+      }
+    } catch {
+      // ignore sniff failure
+    }
   }
 
   throw new Error('ERR_MSE_CONTAINER_UNSUPPORTED');

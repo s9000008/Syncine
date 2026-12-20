@@ -39,11 +39,11 @@
 
 ### 2.2 模式 2（P2P 資源直傳）實作技術比較
 
-| 評估維度 | 方案 A：純 JS `mp4box` 零重編碼分段＋MSE 滑動緩衝視窗（預設）＋全量預載（保留選配）（推薦） | 方案 B：打包 `ffmpeg.wasm` 即時轉封裝 |
+| 評估維度 | 方案 A：純 JS `mp4box`＋純 TS Matroska EBML 即時無損重封裝＋MSE 滑動緩衝視窗（預設）＋全量預載（保留選配）（推薦） | 方案 B：打包 `ffmpeg.wasm` 即時轉封裝 |
 | :--- | :--- | :--- |
-| **套件包體積** | `mp4box` 純 ESM 約 `100 KB`（零 WASM、零 `eval`） | 膨脹 `30–60 MB` WASM 與 Worker 資產 |
+| **套件包體積** | `mp4box` (~100 KB) ＋ 純 TS `mkvDemuxer`/`mkvTransmuxer` (~20 KB)（零 WASM、零 `eval`） | 膨脹 `30–60 MB` WASM 與 Worker 資產 |
 | **MV3 CSP 合規性** | 100% 原生合規，無須放寬 `wasm-unsafe-eval` | 需修改 CSP 且易受審核阻礙 |
-| **起播速度與記憶體** | **秒級邊緩衝邊播**：維持約 25s 前置緩衝視窗、自動清理 30s 前已播區段並支援關鍵幀隨機 Seek；不支援 MSE 之格式可一鍵切換為「全量預載傳檔 (OPFS)」 | 記憶體峰值高，大檔易 OOM |
+| **起播速度與記憶體** | **秒級邊緩衝邊播**：支援 `.mp4`/`.webm`/`.mkv`（H.264/HEVC/AV1/VP9 + AAC/Opus/MP3）按需重封裝並維持約 25s 前置緩衝視窗、自動清理 30s 前已播區段與關鍵幀隨機 Seek；若遇不支援之視訊編碼（如 10-bit Hi10P）精準回報 `ERR_MSE_VIDEO_CODEC_UNSUPPORTED` 並引導切換或轉檔 | 記憶體峰值高，大檔易 OOM |
 
 ---
 

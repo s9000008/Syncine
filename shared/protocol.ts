@@ -34,6 +34,7 @@ export interface LocalStreamMseInitMeta {
   durationSec: number;
   tracks: MseTrackDescriptor[];
   targetBufferAheadSec: number;
+  audioUnsupported?: boolean;
 }
 
 export interface SubtitleCue {

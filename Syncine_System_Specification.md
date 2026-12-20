@@ -904,21 +904,30 @@ export interface NavigateToRoomVideoRes {
    export type MediaCaptureSource = 'VIDEO_ELEMENT' | 'DISPLAY_MEDIA';
    ```
    - 本地串流分享碼格式：`P2P-LS:<6碼房號>`（PeerJS 命名空間 `syncine-ls-<RoomID>`），與一般網頁同步 `P2P:<RoomID>` 明確隔離，並支援於 Popup / Side Panel 貼入後自動識別並導向本地放映室加入流程。
+   - **僅房主控制原則 (Host-Only Playback Control)**：本地放映室現行版本不開放觀眾端控制播放與進度（`allowGuestControl` 鎖定為 `false`）。觀眾端 `<video>` 隱藏瀏覽器原生 `controls`（不顯示進度條與播放／暫停控制）並停用右鍵選單，僅保留本地音量／靜音、子母畫面 (PiP)、全螢幕與字幕設定；P2P 控制層同步拒絕任何來自觀眾端的 `LS_SYNC_STATE` 請求，所有播放、暫停與進度跳轉完全由房主單向權威驅動。
    - **安全紅線**：本地串流強制限定純 P2P 傳輸，**嚴禁降級連線至官方 Fly.io 中繼伺服器**；針對對稱型 NAT 僅提供進階使用者選填自架 TURN 伺服器憑證（僅存於 `chrome.storage.local`，嚴禁寫入診斷報告或任何 Log）。
 
 2. **模式 1：視窗畫面串流分享 (`MEDIA_STREAM`)**：
-   - 房主於 `theater.html` 載入本地影音檔＋外掛字幕後，預設以 `video.captureStream()`（或選配 `navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })` 擷取分頁／視窗畫面）透過 PeerJS `MediaConnection` 星狀推送給已核准之觀眾（建議人數上限 5 人）。
-   - 透過 `RTCRtpSender.setParameters()` 支援動態調整碼率上限（`2.5 / 5 / 8 Mbps`）與解析度縮放（`720p / 1080p`）；換片時以 `replaceTrack()` 無縫切換。
+   - 房主於 `theater.html` 載入本地影音檔＋外掛字幕後，預設以 `video.captureStream(30)`（或選配 `navigator.mediaDevices.getDisplayMedia` 擷取分頁／視窗畫面）透過 PeerJS `MediaConnection` 星狀推送給已核准之觀眾（建議人數上限 5 人）。
+   - **抗殘影與抗白噪點串流管線**：擷取後強制設定視訊軌 `contentHint = 'motion'`、音訊軌 `contentHint = 'music'`（並於 `getDisplayMedia` 關閉語音回音消除／降噪／AGC），避免 Chromium WebRTC 將視窗串流誤判為靜態簡報 (`detail`) 模式導致參考幀錯位、殘影或白噪點；透過 `RTCRtpTransceiver.setCodecPreferences` 優先協商 H.264 視訊編碼（次選 VP9 → VP8）；透過 `RTCRtpSender.setParameters()` 設定 `degradationPreference = 'maintain-framerate'`、`maxFramerate = 30`、動態調整碼率上限（`2.5 / 5 / 8 Mbps`）與解析度縮放（`720p / 1080p`）；換片時以 `replaceTrack()` 無縫切換。
    - 載入本地影片後自動檢查音訊軌解碼能力，若偵測無音訊軌或疑似不支援之 AC3/DTS 編碼即呈現提示 (`ERR_AUDIO_CODEC_UNSUPPORTED`)。
 
 3. **模式 2：P2P 資源直傳分享 (`FILE_TRANSFER` — 預設邊緩衝邊播，保留全量傳檔)**：
    - 房主於 `theater.html` 選取本地影音檔＋外掛字幕，預設採用 **`BUFFERED_STREAM`（P2P 滑動緩衝串流）**，並保留 **`FULL_DOWNLOAD`（完整預載傳檔）** 供使用者手動切換：
      - **預設子模式 2A (`BUFFERED_STREAM` — 滑動緩衝視窗串流)**：
-       1. 針對標準 `.mp4` 檔案，房主端採用本地靜態打包之純 JS `mp4box`（零 WASM、零 `eval`、零重編碼、100% 原畫質）按需增量切片成 fMP4 Initialization Segment 與 GOP Media Segments；針對 `.webm` 採用滑動位元組切片。
-       2. 實施 **信用額度式滑動緩衝流控（Credit-Based Sliding Window）**：觀眾端每 500ms 回報 `LS_BUFFER_CREDIT`（目前播放時間 `currentTime` 與 `bufferedEnd`）；房主預設僅維持 **25 秒前置緩衝**（超過 25 秒暫停推送、低於 **15 秒** 自動恢復推送），杜絕無條件灌入整部電影浪費頻寬。
-       3. 觀眾端實施 **已播區段自動回收**：當已播區段超過 **30 秒** 時呼叫 `sourceBuffer.remove(0, currentTime - 30)` 維持固定低記憶體佔用。
-       4. 支援 **關鍵幀隨機跳轉 (`LS_BUFFER_SEEK`)**：跳轉至尚未緩衝之進度時，房主直接定位至目標關鍵幀重新切片推送，無須下載跳過之區段。
-       5. 若檔案容器或編碼不受瀏覽器 MSE 支援（如 `.mkv` 或非支援編碼），即時回報 `ERR_MSE_CONTAINER_UNSUPPORTED` 並引導一鍵切換至 `FULL_DOWNLOAD` 或模式 1 畫面串流。
+       1. 針對標準 `.mp4` / `.m4v` / `.mov` 檔案，房主端採用本地靜態打包之純 JS `mp4box`（零 WASM、零 `eval`、零重編碼、100% 原畫質）按需增量切片成 fMP4 Initialization Segment 與 GOP Media Segments；針對 `.webm` 採用滑動位元組切片。
+       2. 針對 `.mkv`（Matroska / EBML Magic Bytes `0x1A 0x45 0xDF 0xA3`）檔案，房主端採用 **100% 純 TypeScript 增量式 EBML 解析器（`mkvDemuxer.ts`）＋即時無損重封裝引擎（`mkvTransmuxer.ts`）**（零 WASM、零重編碼）：
+          - 視訊軌支援 `V_MPEG4/ISO/AVC` (H.264)、`V_MPEGH/ISO/HEVC` (H.265)、`V_AV1`、`V_VP8`、`V_VP9`；音訊軌支援 `A_AAC`、`A_MPEG/L3` (MP3)、`A_OPUS`、`A_VORBIS`、`A_FLAC`。
+          - H.264 / HEVC / AV1 路徑：即時組裝 ISO-BMFF fMP4 Initialization Segment（`ftyp` + `moov`/`mvex`）與 GOP Media Segments（`moof` + `mdat`），透過既有 `Cues` 索引支援關鍵幀隨機跳轉 (`seekTo`)。
+          - VP8 / VP9 路徑：將 EBML `DocType` 無損改寫為 `webm` 並過濾非相容軌，以 `Cluster` 邊界輸出 WebM 串流。
+          - **編碼相容性降級矩陣**：
+            - 視訊編碼不受瀏覽器硬解支援（例如 H.264 10-bit `Hi10P` 或無硬解 HEVC）：回報 `ERR_MSE_VIDEO_CODEC_UNSUPPORTED`，UI 提供一鍵切換模式與 FFmpeg 快速重封裝／轉檔指令複製輔助。
+            - 視訊支援但音訊為瀏覽器不支援之編碼（如 `A_AC3` / `A_EAC3` / `A_DTS`）：允許以純視訊軌走 MSE 邊緩衝邊播起播，並於 `LS_MSE_INIT` 標記 `audioUnsupported: true`，雙端主動顯示音訊編碼警告橫幅（`ERR_AUDIO_CODEC_UNSUPPORTED`）與 FFmpeg 無損轉音軌指令輔助。
+            - 內嵌字幕軌（`S_TEXT/UTF8`、`S_TEXT/ASS`、`S_TEXT/SSA`）：重封裝 fMP4/WebM 時自動剔除以防 MSE 錯誤；若房主尚未手動載入外掛字幕，解析期間自動抽取並經 `sanitizeSubtitleText()` XSS 淨化為 `SubtitleCue[]`，同步至觀眾端向量字幕層。
+       3. 實施 **信用額度式滑動緩衝流控（Credit-Based Sliding Window）**：觀眾端每 500ms 回報 `LS_BUFFER_CREDIT`（目前播放時間 `currentTime` 與 `bufferedEnd`）；房主預設僅維持 **25 秒前置緩衝**（超過 25 秒暫停推送、低於 **15 秒** 自動恢復推送），杜絕無條件灌入整部電影浪費頻寬。
+       4. 觀眾端實施 **已播區段自動回收**：當已播區段超過 **30 秒** 時呼叫 `sourceBuffer.remove(0, currentTime - 30)` 維持固定低記憶體佔用。
+       5. 支援 **關鍵幀隨機跳轉 (`LS_BUFFER_SEEK`)**：跳轉至尚未緩衝之進度時，房主直接定位至目標關鍵幀重新切片推送，無須下載跳過之區段。
+       6. 若檔案容器損壞或完全不受瀏覽器 MSE 支援，即時回報 `ERR_MSE_CONTAINER_UNSUPPORTED` 並引導一鍵切換至 `FULL_DOWNLOAD` 或模式 1 畫面串流。
      - **保留子模式 2B (`FULL_DOWNLOAD` — 完整預載傳檔)**：
        - 透過 `RTCDataChannel` 64KB 二進位分塊與背壓流控（4MB 高水位暫停、1MB 低水位恢復）將完整原始檔案寫入瀏覽器 OPFS 磁碟沙盒（離房／關頁自動清理，必要時安全降級至記憶體 Blob）。
    - 兩種子模式於就緒播放後，皆與房主共用權威定序引擎（`shared/syncSequencer.ts`）進行 Play / Pause / Seek / Heartbeat 100% 原畫質同步。
@@ -979,4 +988,5 @@ export interface NavigateToRoomVideoRes {
      - `ERR_STORAGE_QUOTA_EXCEEDED`
      - `ERR_SUBTITLE_PARSE_FAILED`
      - `ERR_MSE_CONTAINER_UNSUPPORTED`
+     - `ERR_MSE_VIDEO_CODEC_UNSUPPORTED`
 

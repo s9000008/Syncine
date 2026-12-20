@@ -16,7 +16,9 @@ import {
   Subtitles,
   UserCheck,
   Users,
-  UserX
+  UserX,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import {
   FileTransferStrategy,
@@ -105,8 +107,12 @@ export default function TheaterApp() {
   const [guestStorageBackend, setGuestStorageBackend] = useState<string>('');
   const [peerTransfers, setPeerTransfers] = useState<PeerTransferSnapshot[]>([]);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [showFfmpegHelper, setShowFfmpegHelper] = useState<boolean>(false);
+  const [ffmpegCopiedId, setFfmpegCopiedId] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
+  const [guestVolume, setGuestVolume] = useState<number>(1);
+  const [guestMuted, setGuestMuted] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const theaterContainerRef = useRef<HTMLDivElement | null>(null);
@@ -118,6 +124,7 @@ export default function TheaterApp() {
   const hostCaptureSourceRef = useRef<MediaCaptureSource>('VIDEO_ELEMENT');
   const hostFileRef = useRef<File | null>(null);
   const subtitleCuesRef = useRef<SubtitleCue[]>([]);
+  const hasManualSubtitleRef = useRef<boolean>(false);
   const subtitleOffsetRef = useRef<number>(0);
   const remoteSubClockRef = useRef<{ currentTime: number; paused: boolean; playbackRate: number; updatedAt: number }>({
     currentTime: 0,
@@ -161,6 +168,8 @@ export default function TheaterApp() {
     audioWarningBanner: '偵測到本影片可能沒有音訊軌或採用 Chrome 不支援之音訊編碼（如 AC3 / DTS）。建議使用 AAC / Opus 音軌的 MP4 / WebM 檔案。',
     guestWaitingMedia: '等待房主載入影片並開始推流...',
     guestReceivingFile: '正在透過 P2P 接收原始影音檔案...',
+    hostOnlyControlBadge: '僅房主控制播放',
+    unmuteHint: '點擊開啟聲音',
     pipBtn: '子母畫面',
     fullscreenBtn: '全螢幕'
   };
@@ -245,7 +254,7 @@ export default function TheaterApp() {
         setRoomId(info.roomId);
         setStreamMode(info.streamMode);
         setFileTransferStrategy(info.fileTransferStrategy || 'BUFFERED_STREAM');
-        setAllowGuestControl(info.allowGuestControl);
+        setAllowGuestControl(false);
         setConnectedPeerCount(info.memberCount);
         setGuestAwaitingApproval(false);
         setErrorCode(null);
@@ -264,13 +273,18 @@ export default function TheaterApp() {
         setGuestTransferBps(0);
         setGuestBufferAheadSec(0);
       },
-      onPermissionUpdated: (allow) => setAllowGuestControl(allow),
+      onPermissionUpdated: () => setAllowGuestControl(false),
       onRemoteStreamReceived: (remoteStream) => {
         const video = videoRef.current;
         if (video) {
           video.src = '';
           video.srcObject = remoteStream;
-          video.play().catch(() => {});
+          video.play().catch(() => {
+            // 若瀏覽器自動播放政策阻擋有聲播放，自動靜音起播並讓觀眾一鍵取消靜音
+            video.muted = true;
+            setGuestMuted(true);
+            video.play().catch(() => {});
+          });
         }
       },
       onSubtitleReceived: (payload) => {
@@ -319,6 +333,16 @@ export default function TheaterApp() {
           video.srcObject = null;
           video.src = objectUrl;
           setVideoObjectUrl(objectUrl);
+        }
+      },
+      onAudioUnsupportedDetected: (unsupported) => {
+        if (unsupported) setAudioWarning(true);
+      },
+      onEmbeddedSubtitleExtracted: (cues) => {
+        if (!hasManualSubtitleRef.current && cues.length > 0) {
+          setSubtitleCues(cues);
+          setSubtitleFileName(lsLabels.embeddedSubtitleLoaded || 'MKV Embedded');
+          setSubtitleEnabled(true);
         }
       },
       onRoomClosed: () => {
@@ -383,6 +407,11 @@ export default function TheaterApp() {
       setVideoFileSize(file.size);
       setAudioWarning(false);
       setErrorCode(null);
+      setShowFfmpegHelper(false);
+      if (!hasManualSubtitleRef.current) {
+        setSubtitleCues([]);
+        setSubtitleFileName('');
+      }
 
       const video = videoRef.current;
       if (video) {
@@ -405,6 +434,7 @@ export default function TheaterApp() {
         setErrorCode('ERR_SUBTITLE_PARSE_FAILED');
         return;
       }
+      hasManualSubtitleRef.current = true;
       setSubtitleFileName(file.name);
       setSubtitleCues(parsed.cues);
       setSubtitleEnabled(true);
@@ -588,8 +618,8 @@ export default function TheaterApp() {
 
   const emitActiveSync = (action: 'PLAY' | 'PAUSE' | 'SEEK') => {
     if (isProgrammaticRef.current) return;
+    if (role !== 'HOST') return;
     if (status !== 'CONNECTED' || streamMode !== 'FILE_TRANSFER') return;
-    if (role === 'GUEST' && !allowGuestControl) return;
     const video = videoRef.current;
     if (!video) return;
 
@@ -732,8 +762,9 @@ export default function TheaterApp() {
           setSubtitleFontScale(cmd.scale);
           break;
         case 'TOGGLE_PERMISSION':
-          setAllowGuestControl(cmd.allowGuestControl);
-          managerRef.current?.setAllowGuestControl(cmd.allowGuestControl);
+          // 本地放映室鎖定僅房主控制
+          setAllowGuestControl(false);
+          managerRef.current?.setAllowGuestControl(false);
           break;
         case 'RESEND_FILE_TO_ALL':
           managerRef.current?.dispatchCurrentFileToAllGuests();
@@ -864,36 +895,111 @@ export default function TheaterApp() {
       {/* 主體區塊 */}
       <main className="flex-1 max-w-6xl w-full mx-auto p-4 md:p-6 flex flex-col gap-4">
         {errorCode && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-              <span>{translateReturnCode(errorCode)}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              {role === 'HOST' && errorCode === 'ERR_MSE_CONTAINER_UNSUPPORTED' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorCode(null);
-                    setFileTransferStrategy('FULL_DOWNLOAD');
-                    void managerRef.current?.switchFileTransferStrategy('FULL_DOWNLOAD');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-sc-accent text-white text-[11px] font-bold cursor-pointer"
-                >
-                  {lsLabels.switchToFullFallbackBtn}
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+                <span>{translateReturnCode(errorCode)}</span>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {role === 'HOST' &&
+                  (errorCode === 'ERR_MSE_CONTAINER_UNSUPPORTED' || errorCode === 'ERR_MSE_VIDEO_CODEC_UNSUPPORTED') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorCode(null);
+                          setFileTransferStrategy('FULL_DOWNLOAD');
+                          void managerRef.current?.switchFileTransferStrategy('FULL_DOWNLOAD');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-sc-accent text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        {lsLabels.switchToFullFallbackBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorCode(null);
+                          setStreamMode('MEDIA_STREAM');
+                          void managerRef.current?.switchStreamMode('MEDIA_STREAM').then(() => refreshHostCaptureStream());
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-sc-surface-2 border border-sc-border text-sc-text text-[11px] font-semibold cursor-pointer"
+                      >
+                        {lsLabels.switchToMediaStreamBtn || '改用模式 1 畫面串流'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowFfmpegHelper((prev) => !prev)}
+                        className="px-2 py-1 rounded-lg bg-black/25 border border-rose-400/35 text-rose-200 text-[11px] font-mono cursor-pointer"
+                      >
+                        {lsLabels.ffmpegHelperToggle || 'FFmpeg 快速轉檔指令'}
+                      </button>
+                    </>
+                  )}
+                <button type="button" onClick={() => setErrorCode(null)} className="text-xs underline cursor-pointer">
+                  ✕
                 </button>
-              )}
-              <button type="button" onClick={() => setErrorCode(null)} className="text-xs underline cursor-pointer">
-                ✕
-              </button>
+              </div>
             </div>
+
+            {showFfmpegHelper &&
+              role === 'HOST' &&
+              (errorCode === 'ERR_MSE_CONTAINER_UNSUPPORTED' || errorCode === 'ERR_MSE_VIDEO_CODEC_UNSUPPORTED') && (
+                <div className="p-2.5 rounded-lg bg-black/40 border border-white/10 space-y-2 text-[11px] font-mono text-slate-200">
+                  {[
+                    {
+                      id: 'remux-aac',
+                      cmd: 'ffmpeg -i input.mkv -c:v copy -c:a aac -b:a 192k -movflags frag_keyframe+empty_moov output.mp4'
+                    },
+                    {
+                      id: 'transcode-8bit',
+                      cmd: 'ffmpeg -i input.mkv -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags frag_keyframe+empty_moov output.mp4'
+                    }
+                  ].map((item) => (
+                    <div key={item.id} className="flex items-center justify-between gap-2">
+                      <code className="truncate select-all">{item.cmd}</code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(item.cmd).catch(() => {});
+                          setFfmpegCopiedId(item.id);
+                          setTimeout(() => setFfmpegCopiedId(null), 1800);
+                        }}
+                        className="px-2 py-0.5 rounded bg-sc-accent/80 text-white text-[10px] font-sans font-bold flex-shrink-0 cursor-pointer"
+                      >
+                        {ffmpegCopiedId === item.id
+                          ? lsLabels.ffmpegCopied || '已複製'
+                          : lsLabels.ffmpegCopyBtn || '複製指令'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
           </div>
         )}
 
         {audioWarning && (
-          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-            <span>{lsLabels.audioWarningBanner}</span>
+          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+              <span>{lsLabels.audioWarningBanner}</span>
+            </div>
+            {role === 'HOST' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd = 'ffmpeg -i input.mkv -c:v copy -c:a aac -b:a 192k -movflags frag_keyframe+empty_moov output.mp4';
+                  navigator.clipboard?.writeText(cmd).catch(() => {});
+                  setFfmpegCopiedId('audio-aac');
+                  setTimeout(() => setFfmpegCopiedId(null), 1800);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-semibold cursor-pointer"
+              >
+                {ffmpegCopiedId === 'audio-aac'
+                  ? lsLabels.ffmpegCopied || '已複製'
+                  : `FFmpeg (AAC) • ${lsLabels.ffmpegCopyBtn || '複製指令'}`}
+              </button>
+            )}
           </div>
         )}
 
@@ -912,8 +1018,12 @@ export default function TheaterApp() {
         >
           <video
             ref={videoRef}
-            controls
+            data-testid="theater-video"
+            controls={role === 'HOST'}
             playsInline
+            onContextMenu={(e) => {
+              if (role === 'GUEST') e.preventDefault();
+            }}
             onLoadedData={handleVideoLoadedData}
             onPlay={() => emitActiveSync('PLAY')}
             onPause={() => emitActiveSync('PAUSE')}
@@ -932,6 +1042,68 @@ export default function TheaterApp() {
           />
 
           <SubtitleOverlay cues={activeCues} enabled={subtitleEnabled} fontScale={subtitleFontScale} />
+
+          {/* 觀眾端極簡底部音量列（無進度條、無播放/暫停控制，僅由房主控制） */}
+          {role === 'GUEST' && status === 'CONNECTED' && !guestAwaitingApproval && (
+            <div
+              data-testid="guest-audio-bar"
+              className={`absolute bottom-3 left-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/65 hover:bg-black/80 border border-white/15 text-white backdrop-blur-sm transition ${
+                guestMuted ? 'opacity-100' : 'opacity-75 hover:opacity-100'
+              }`}
+            >
+              <button
+                type="button"
+                data-testid="guest-mute-toggle-btn"
+                onClick={() => {
+                  const video = videoRef.current;
+                  if (!video) return;
+                  const nextMuted = !guestMuted;
+                  video.muted = nextMuted;
+                  setGuestMuted(nextMuted);
+                  if (!nextMuted && video.volume === 0) {
+                    video.volume = 0.8;
+                    setGuestVolume(0.8);
+                  }
+                }}
+                className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+                title={guestMuted ? (lsLabels.unmuteHint || '點擊開啟聲音') : 'Mute'}
+              >
+                {guestMuted || guestVolume === 0 ? (
+                  <VolumeX className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-white" />
+                )}
+                {guestMuted && (
+                  <span className="text-[11px] text-amber-300 font-bold">
+                    {lsLabels.unmuteHint || '點擊開啟聲音'}
+                  </span>
+                )}
+              </button>
+              <input
+                type="range"
+                aria-label="Volume"
+                min="0"
+                max="1"
+                step="0.05"
+                value={guestMuted ? 0 : guestVolume}
+                onChange={(e) => {
+                  const nextVol = Number(e.target.value);
+                  setGuestVolume(nextVol);
+                  const nextMuted = nextVol === 0;
+                  setGuestMuted(nextMuted);
+                  const video = videoRef.current;
+                  if (video) {
+                    video.volume = nextVol;
+                    video.muted = nextMuted;
+                  }
+                }}
+                className="w-20 accent-emerald-400 cursor-pointer"
+              />
+              <span className="text-[10px] text-white/70 border-l border-white/20 pl-2 select-none">
+                {lsLabels.hostOnlyControlBadge || '僅房主控制播放'}
+              </span>
+            </div>
+          )}
 
           {/* 空狀態 / 等待畫面提示層 */}
           {role === 'HOST' && !videoObjectUrl && captureSource === 'VIDEO_ELEMENT' && (
