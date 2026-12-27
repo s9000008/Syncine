@@ -393,7 +393,7 @@ async function runTests() {
         p2pUrl.searchParams.get('title') === '[P2P Connection] ERR_P2P_TIMEOUT 連線異常回報' &&
         p2pReport.markdownReport.includes('- **P2P 連線狀態 (P2PStatus)**: DISCONNECTED') &&
         p2pReport.markdownReport.includes('- **退避重試次數 (retryCount)**: 2 次') &&
-        p2pReport.markdownReport.includes('- **ICE 候選者計數摘要**: host: 2, srflx: 1, relay: 0') &&
+        p2pReport.markdownReport.includes('- **ICE 候選者計數摘要 (本機)**: host: 2, srflx: 1, prflx: 0, relay: 0') &&
         !p2pReport.markdownReport.includes('網站支援狀態'),
       'P2P_CONNECTION 報告嚴格輸出 retryCount、P2PStatus、ICE 候選者計數摘要與 p2pLogger 分階段脫敏日誌'
     );

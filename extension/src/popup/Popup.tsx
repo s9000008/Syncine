@@ -32,6 +32,11 @@ import { IssueReportModal } from './components/IssueReportModal';
 import { buildUnifiedDiagnosticReport } from '../background/modules/diagnostics';
 import { sanitizeLog } from '../utils/sanitize';
 
+export const PREFERRED_HOST_MODE_STORAGE_KEY = 'syncine_preferred_host_connection_mode';
+export const PREFERRED_CUSTOM_URL_STORAGE_KEY = 'syncine_preferred_custom_server_url';
+export const PREFERRED_ACTIVE_TAB_STORAGE_KEY = 'syncine_preferred_active_tab';
+const VALID_CONNECTION_MODES = new Set<ConnectionMode>(['DEFAULT', 'P2P', 'CUSTOM_IP']);
+
 export default function Popup() {
   const { t, translateReturnCode, language } = useTranslation();
 
@@ -41,8 +46,9 @@ export default function Popup() {
   const [loading, setLoading] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
 
-  // 連線選項模組狀態 (預設為 P2P 端對端直連)
-  const [connectionMode, setConnectionMode] = useState<ConnectionMode>('P2P');
+  // 連線選項模組狀態 (首次安裝採官方同步伺服器，並記憶房主上次選用之連線模式)
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>('DEFAULT');
+  const [preferredHostMode, setPreferredHostMode] = useState<ConnectionMode>('DEFAULT');
   const [customServerUrl, setCustomServerUrl] = useState<string>('');
   const [shareCodeInput, setShareCodeInput] = useState<string>('');
   const [compositeCode, setCompositeCode] = useState<string>('');
@@ -80,14 +86,36 @@ export default function Popup() {
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
-      chrome.storage.local.get(['syncine_unlock_candidates', 'syncine_default_allow_guest_control'], (res) => {
-        if (res && typeof res.syncine_unlock_candidates === 'boolean') {
-          setCandidatesUnlocked(res.syncine_unlock_candidates);
+      chrome.storage.local.get(
+        [
+          'syncine_unlock_candidates',
+          'syncine_default_allow_guest_control',
+          PREFERRED_HOST_MODE_STORAGE_KEY,
+          PREFERRED_CUSTOM_URL_STORAGE_KEY,
+          PREFERRED_ACTIVE_TAB_STORAGE_KEY
+        ],
+        (res) => {
+          if (res && typeof res.syncine_unlock_candidates === 'boolean') {
+            setCandidatesUnlocked(res.syncine_unlock_candidates);
+          }
+          if (res && typeof res.syncine_default_allow_guest_control === 'boolean') {
+            setDefaultAllowGuestControl(res.syncine_default_allow_guest_control);
+          }
+          const savedTab = res?.[PREFERRED_ACTIVE_TAB_STORAGE_KEY];
+          if (savedTab === 'create' || savedTab === 'join') {
+            setActiveTab(savedTab);
+          }
+          const savedMode = res?.[PREFERRED_HOST_MODE_STORAGE_KEY] as ConnectionMode | undefined;
+          if (savedMode && VALID_CONNECTION_MODES.has(savedMode)) {
+            setPreferredHostMode(savedMode);
+            setConnectionMode(savedMode);
+          }
+          const savedCustomUrl = res?.[PREFERRED_CUSTOM_URL_STORAGE_KEY];
+          if (typeof savedCustomUrl === 'string' && savedCustomUrl.trim()) {
+            setCustomServerUrl(savedCustomUrl.trim());
+          }
         }
-        if (res && typeof res.syncine_default_allow_guest_control === 'boolean') {
-          setDefaultAllowGuestControl(res.syncine_default_allow_guest_control);
-        }
-      });
+      );
     }
     if (typeof chrome !== 'undefined' && chrome?.storage?.onChanged) {
       const listener = (changes: any, area: string) => {
@@ -96,6 +124,18 @@ export default function Popup() {
         }
         if (area === 'local' && changes.syncine_default_allow_guest_control) {
           setDefaultAllowGuestControl(Boolean(changes.syncine_default_allow_guest_control.newValue));
+        }
+        if (area === 'local' && changes[PREFERRED_ACTIVE_TAB_STORAGE_KEY]) {
+          const nextTab = changes[PREFERRED_ACTIVE_TAB_STORAGE_KEY].newValue;
+          if (nextTab === 'create' || nextTab === 'join') {
+            setActiveTab(nextTab);
+          }
+        }
+        if (area === 'local' && changes[PREFERRED_HOST_MODE_STORAGE_KEY]) {
+          const next = changes[PREFERRED_HOST_MODE_STORAGE_KEY].newValue as ConnectionMode | undefined;
+          if (next && VALID_CONNECTION_MODES.has(next)) {
+            setPreferredHostMode(next);
+          }
         }
       };
       chrome.storage.onChanged.addListener(listener);
@@ -386,6 +426,30 @@ export default function Popup() {
     }
   };
 
+  const persistPreferredHostMode = (mode: ConnectionMode, customUrl?: string) => {
+    if (!VALID_CONNECTION_MODES.has(mode)) return;
+    setPreferredHostMode(mode);
+    if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+      const payload: Record<string, any> = { [PREFERRED_HOST_MODE_STORAGE_KEY]: mode };
+      if (mode === 'CUSTOM_IP' && typeof customUrl === 'string' && customUrl.trim()) {
+        payload[PREFERRED_CUSTOM_URL_STORAGE_KEY] = customUrl.trim();
+      }
+      chrome.storage.local.set(payload);
+    }
+  };
+
+  const handleUserSelectConnectionMode = (nextMode: ConnectionMode) => {
+    setConnectionMode(nextMode);
+    if (lastErrorCode === 'ERR_P2P_TIMEOUT' || lastErrorCode === 'ERR_P2P_SIGNAL_FAILED') {
+      setErrorMessage(null);
+      setLastErrorCode(null);
+    }
+    // 僅房主於「建立房間 (Host)」頁籤主動選取時記錄為習慣，避免觀眾貼碼臨時切換污染房主偏好
+    if (activeTab === 'create') {
+      persistPreferredHostMode(nextMode);
+    }
+  };
+
   const handleCreateRoom = () => {
     setLoading(true);
     setErrorMessage(null);
@@ -405,6 +469,9 @@ export default function Popup() {
       }
       targetServerUrl = input;
     }
+
+    // 房主實際發起建房時同步記憶本次選用之連線模式（若為自架則一併記住網址）
+    persistPreferredHostMode(connectionMode, connectionMode === 'CUSTOM_IP' ? targetServerUrl : undefined);
 
     const isValidWebUrl = activeTabUrl && (activeTabUrl.startsWith('http://') || activeTabUrl.startsWith('https://'));
     safeSendMessage(
@@ -978,6 +1045,14 @@ export default function Popup() {
           lastErrorCode={lastErrorCode}
           diagnosticToast={diagnosticToast}
           diagnosticTruncated={diagnosticTruncated}
+          showP2PEnvSwitchHint={
+            !roomState && (lastErrorCode === 'ERR_P2P_TIMEOUT' || lastErrorCode === 'ERR_P2P_SIGNAL_FAILED')
+          }
+          p2pEnvHint={{
+            prefix: t.connectionModes.p2p.natEnvHintPrefix,
+            highlight: t.connectionModes.p2p.natEnvHintHighlight,
+            suffix: t.connectionModes.p2p.natEnvHintSuffix
+          }}
           onDismiss={() => {
             setErrorMessage(null);
             setLastErrorCode(null);
@@ -997,11 +1072,20 @@ export default function Popup() {
             activeTab={activeTab}
             onTabChange={(tab) => {
               setActiveTab(tab);
+              if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+                chrome.storage.local.set({ [PREFERRED_ACTIVE_TAB_STORAGE_KEY]: tab });
+              }
               setErrorMessage(null);
               setLastErrorCode(null);
+              if (tab === 'create') {
+                setConnectionMode(preferredHostMode);
+              }
             }}
             connectionMode={connectionMode}
-            onConnectionModeChange={setConnectionMode}
+            onConnectionModeChange={handleUserSelectConnectionMode}
+            highlightModeSwitch={
+              lastErrorCode === 'ERR_P2P_TIMEOUT' || lastErrorCode === 'ERR_P2P_SIGNAL_FAILED'
+            }
             customServerUrl={customServerUrl}
             onCustomServerUrlChange={setCustomServerUrl}
             shareCodeInput={shareCodeInput}

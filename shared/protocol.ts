@@ -282,10 +282,39 @@ export interface ExtensionMessage {
 
 export interface P2PLogEvent {
   timestamp: number;
-  stage: 'INIT' | 'STUN_GATHER' | 'SIGNALING' | 'DATA_CHANNEL' | 'AUDIT' | 'CONNECTED' | 'RETRY' | 'DISCONNECTED' | 'ERROR';
+  stage:
+    | 'INIT'
+    | 'STUN_GATHER'
+    | 'ICE_STATE'
+    | 'SIGNALING'
+    | 'DATA_CHANNEL'
+    | 'AUDIT'
+    | 'CONNECTED'
+    | 'RETRY'
+    | 'DISCONNECTED'
+    | 'ERROR';
   level: 'INFO' | 'WARN' | 'ERROR';
   event: string;
   details?: Record<string, any>;
+}
+
+export interface P2PIceStateSummary {
+  signalingState: string;
+  iceGatheringState: string;
+  iceConnectionState: string;
+  connectionState: string;
+}
+
+export interface P2PCandidatePairSummary {
+  state: string;
+  nominated?: boolean;
+  localType?: string;
+  localProtocol?: string;
+  remoteType?: string;
+  remoteProtocol?: string;
+  currentRoundTripTimeMs?: number;
+  requestsSent?: number;
+  responsesReceived?: number;
 }
 
 export interface P2PDiagnosticData {
@@ -294,7 +323,11 @@ export interface P2PDiagnosticData {
   role?: 'HOST' | 'GUEST';
   status: P2PStatus;
   retryCount: number;
-  candidatesSummary: { host: number; srflx: number; relay: number };
+  candidatesSummary: { host: number; srflx: number; relay: number; prflx?: number };
+  remoteCandidatesSummary?: { host: number; srflx: number; relay: number; prflx: number };
+  iceStateSummary?: P2PIceStateSummary;
+  selectedPairSummary?: P2PCandidatePairSummary;
+  stunErrors?: string[];
   recentLogs: P2PLogEvent[];
   markdownReport: string;
   githubIssueUrl: string;

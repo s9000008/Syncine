@@ -424,6 +424,164 @@ for (const tplFile of ['platform-compat.yml', 'sync-behavior.yml', 'p2p-connecti
 }
 
 // ----------------------------------------------------
+// 測試套件 13: WebRTC 4 態、遠端候選者、STUN 錯誤脫敏、getStats 摘要與 30 秒審核逾時實測
+// ----------------------------------------------------
+console.log('\n--- 測試套件 13: WebRTC 狀態機、遠端候選者、STUN 錯誤與 getStats 摘要實測 ---');
+
+const offscreenBundlePath = path.join(__dirname, 'dist_test/offscreen_test.mjs');
+const diagBundlePath = path.join(__dirname, 'dist_test/diagnostics_test.mjs');
+execSync(
+  `npx esbuild "${path.join(__dirname, 'src/offscreen/index.ts')}" --bundle --format=esm --platform=browser --outfile="${offscreenBundlePath}"`,
+  { stdio: 'pipe' }
+);
+execSync(
+  `npx esbuild "${path.join(__dirname, 'src/background/modules/diagnostics.ts')}" --bundle --format=esm --platform=browser --outfile="${diagBundlePath}"`,
+  { stdio: 'pipe' }
+);
+
+const { PeerJSWebRTCManager, P2P_APPROVAL_TIMEOUT_SEC } = await import(
+  `file://${offscreenBundlePath.replace(/\\/g, '/')}`
+);
+const {
+  buildUnifiedDiagnosticReport,
+  cacheP2PDiagnosticSnapshot,
+  clearCachedP2PDiagnosticSnapshot,
+  getCachedP2PDiagnosticSnapshot
+} = await import(`file://${diagBundlePath.replace(/\\/g, '/')}`);
+
+assert(P2P_APPROVAL_TIMEOUT_SEC === 30, `P2P 審核逾時常數已調整為 30 秒 (實際=${P2P_APPROVAL_TIMEOUT_SEC})`);
+
+const testManager = new PeerJSWebRTCManager(false);
+P2PLogger.getInstance().reset();
+
+const mockListeners = new Map();
+const mockPc = {
+  signalingState: 'have-local-offer',
+  iceGatheringState: 'gathering',
+  iceConnectionState: 'checking',
+  connectionState: 'connecting',
+  remoteDescription: {
+    sdp: [
+      'v=0',
+      'a=candidate:1 1 udp 2122260223 10.0.0.5 54321 typ host',
+      'a=candidate:2 1 udp 1686052607 203.0.113.88 54322 typ srflx raddr 10.0.0.5 rport 54321'
+    ].join('\r\n')
+  },
+  addEventListener(evt, fn) {
+    if (!mockListeners.has(evt)) mockListeners.set(evt, []);
+    mockListeners.get(evt).push(fn);
+  },
+  async addIceCandidate(_cand) {
+    return true;
+  },
+  async getStats() {
+    return new Map([
+      ['LC1', { id: 'LC1', type: 'local-candidate', candidateType: 'srflx', protocol: 'udp', ip: '198.51.100.77' }],
+      ['RC1', { id: 'RC1', type: 'remote-candidate', candidateType: 'prflx', protocol: 'udp', ip: '203.0.113.99' }],
+      [
+        'CP1',
+        {
+          id: 'CP1',
+          type: 'candidate-pair',
+          state: 'succeeded',
+          nominated: true,
+          localCandidateId: 'LC1',
+          remoteCandidateId: 'RC1',
+          currentRoundTripTime: 0.042,
+          requestsSent: 5,
+          responsesReceived: 4
+        }
+      ],
+      ['TR1', { id: 'TR1', type: 'transport', selectedCandidatePairId: 'CP1' }]
+    ]);
+  }
+};
+
+const emitPcEvent = (evtName, payload = {}) => {
+  for (const fn of mockListeners.get(evtName) || []) fn(payload);
+};
+
+testManager['attachIceLogger']({ peerConnection: mockPc });
+
+// 觸發本機候選者、Trickle 遠端候選者、四項狀態機變遷與重複 STUN 錯誤 (含需阻斷之本機 address)
+emitPcEvent('icecandidate', { candidate: { candidate: 'candidate:1 1 udp 1686052607 198.51.100.77 40000 typ srflx' } });
+await mockPc.addIceCandidate({ candidate: 'candidate:9 1 udp 123456 203.0.113.99 40001 typ relay' });
+mockPc.signalingState = 'stable';
+emitPcEvent('signalingstatechange');
+mockPc.iceGatheringState = 'complete';
+emitPcEvent('icegatheringstatechange');
+mockPc.iceConnectionState = 'failed';
+emitPcEvent('iceconnectionstatechange');
+mockPc.connectionState = 'failed';
+emitPcEvent('connectionstatechange');
+emitPcEvent('icecandidateerror', { errorCode: 701, url: 'stun:stun.l.google.com:19302', address: '192.168.1.99' });
+emitPcEvent('icecandidateerror', { errorCode: 701, url: 'stun:stun.l.google.com:19302', address: '192.168.1.99' });
+
+await testManager.captureActiveStatsBeforeSnapshot(300);
+const diagSnapshot = testManager.getDiagnosticData('ERR_P2P_TIMEOUT');
+
+assert(
+  diagSnapshot.candidatesSummary.srflx === 1 &&
+    diagSnapshot.remoteCandidatesSummary?.host === 1 &&
+    diagSnapshot.remoteCandidatesSummary?.srflx === 1 &&
+    diagSnapshot.remoteCandidatesSummary?.relay === 1 &&
+    diagSnapshot.remoteCandidatesSummary?.prflx === 1,
+  '本機與遠端 ICE 候選者統計 (含 SDP、Trickle 與 getStats 校準) 完整正確'
+);
+assert(
+  diagSnapshot.iceStateSummary?.signalingState === 'stable' &&
+    diagSnapshot.iceStateSummary?.iceGatheringState === 'complete' &&
+    diagSnapshot.iceStateSummary?.iceConnectionState === 'failed' &&
+    diagSnapshot.iceStateSummary?.connectionState === 'failed',
+  'WebRTC 四項狀態機最新快照完整記錄'
+);
+assert(
+  diagSnapshot.selectedPairSummary?.localType === 'srflx' &&
+    diagSnapshot.selectedPairSummary?.remoteType === 'prflx' &&
+    diagSnapshot.selectedPairSummary?.currentRoundTripTimeMs === 42 &&
+    diagSnapshot.selectedPairSummary?.requestsSent === 5 &&
+    diagSnapshot.selectedPairSummary?.responsesReceived === 4,
+  'pc.getStats() Candidate Pair 摘要精準擷取 (型別、協定、RTT、請求/回應次數)'
+);
+assert(
+  Array.isArray(diagSnapshot.stunErrors) &&
+    diagSnapshot.stunErrors.length === 1 &&
+    diagSnapshot.stunErrors[0].includes('701@stun:stun.l.google.com:19302') &&
+    diagSnapshot.stunErrors[0].includes('(x2)'),
+  'STUN icecandidateerror 正確去重計數 (x2)'
+);
+assert(
+  !diagSnapshot.markdownReport.includes('192.168.1.99') &&
+    !diagSnapshot.markdownReport.includes('198.51.100.77') &&
+    !diagSnapshot.markdownReport.includes('203.0.113.99'),
+  '新增遙測報告 100% 零原始 IP 位址洩漏 (address / getStats ip 皆不外洩)'
+);
+
+// 驗證 Background 快照快取防覆蓋與統一報告輸出
+clearCachedP2PDiagnosticSnapshot();
+cacheP2PDiagnosticSnapshot(diagSnapshot);
+cacheP2PDiagnosticSnapshot({ status: 'DISCONNECTED', recentLogs: [] }); // 空白快照不得覆蓋非空日誌
+const cachedSnap = await getCachedP2PDiagnosticSnapshot();
+assert(
+  Boolean(cachedSnap && Array.isArray(cachedSnap.recentLogs) && cachedSnap.recentLogs.length > 0),
+  'Background 快照快取有效保留歷史 P2P 日誌，不被後續空白快照覆蓋'
+);
+const unifiedP2PReport = buildUnifiedDiagnosticReport({
+  roomState: null,
+  category: 'P2P_CONNECTION',
+  mode: 'P2P',
+  errorCode: 'ERR_P2P_TIMEOUT',
+  p2pDiagnostic: cachedSnap || undefined
+});
+assert(
+  unifiedP2PReport.markdownReport.includes('WebRTC 狀態快照') &&
+    unifiedP2PReport.markdownReport.includes('Candidate Pair 摘要') &&
+    unifiedP2PReport.markdownReport.includes('STUN 錯誤摘要') &&
+    unifiedP2PReport.markdownReport.includes('ICE 候選者計數摘要 (遠端)'),
+  '統一診斷報告完整包含 WebRTC 狀態快照、遠端候選者、Candidate Pair 摘要與 STUN 錯誤摘要'
+);
+
+// ----------------------------------------------------
 // 總結報告
 // ----------------------------------------------------
 console.log('\n====================================================');

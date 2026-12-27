@@ -1,5 +1,6 @@
 import { ExtensionMessage, RoomStateInfo, SyncData } from '../../types/protocol';
 import { sanitizeLog } from '../../utils/sanitize';
+import { cacheP2PDiagnosticSnapshot, clearCachedP2PDiagnosticSnapshot } from './diagnostics';
 import { closeOffscreenDocument, hasOffscreenDocument, sendOffscreenMessage } from './offscreenManager';
 import { isSessionStale } from './session';
 import {
@@ -31,6 +32,7 @@ export class P2PTransport implements IRoomTransport {
   }
 
   public async createRoom(params: TransportCreateRoomParams): Promise<TransportCreateRoomResult> {
+    clearCachedP2PDiagnosticSnapshot();
     try {
       const res = await sendOffscreenMessage({
         type: 'OFFSCREEN_PEER_CREATE_ROOM',
@@ -54,6 +56,9 @@ export class P2PTransport implements IRoomTransport {
           p2pStatus: 'CONNECTED'
         };
       }
+      if (res?.diagnostic) {
+        cacheP2PDiagnosticSnapshot(res.diagnostic);
+      }
       const errCode = res?.error || 'ERR_P2P_SIGNAL_FAILED';
       return { success: false, error: errCode, code: errCode };
     } catch (err: any) {
@@ -63,6 +68,7 @@ export class P2PTransport implements IRoomTransport {
   }
 
   public async joinRoom(params: TransportJoinRoomParams): Promise<TransportJoinRoomResult> {
+    clearCachedP2PDiagnosticSnapshot();
     try {
       const res = await sendOffscreenMessage({
         type: 'OFFSCREEN_PEER_JOIN_ROOM',
@@ -79,6 +85,9 @@ export class P2PTransport implements IRoomTransport {
           p2pStatus: 'CONNECTING',
           guestAwaitingApproval: true
         };
+      }
+      if (res?.diagnostic) {
+        cacheP2PDiagnosticSnapshot(res.diagnostic);
       }
       const errCode = res?.error || 'ERR_P2P_SIGNAL_FAILED';
       return { success: false, error: errCode, code: errCode };
@@ -165,22 +174,43 @@ export class P2PTransport implements IRoomTransport {
   }
 
   public async disconnect(graceful: boolean): Promise<void> {
-    if (graceful && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      // 等待 Offscreen 完成 ROOM_CLOSED / GUEST_LEFT 優雅通知並沖刷 DataChannel 後再關閉 Offscreen Document
-      const gracefulClosePromise = chrome.runtime
-        .sendMessage({
-          type: 'OFFSCREEN_CLOSE_P2P',
-          payload: { graceful: true }
-        } as ExtensionMessage)
-        .catch(() => {});
-      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 400));
-      await Promise.race([gracefulClosePromise, timeoutPromise]);
+    const offscreenAlive = await hasOffscreenDocument();
+    if (offscreenAlive && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      // 關閉前先向 Offscreen 回收最新診斷快照（若為優雅退房同時沖刷 ROOM_CLOSED / GUEST_LEFT）
+      const closeOrSnapshotPromise = graceful
+        ? chrome.runtime
+            .sendMessage({
+              type: 'OFFSCREEN_CLOSE_P2P',
+              payload: { graceful: true }
+            } as ExtensionMessage)
+            .then((res: any) => {
+              if (res?.diagnostic) {
+                cacheP2PDiagnosticSnapshot(res.diagnostic);
+              }
+            })
+            .catch(() => {})
+        : chrome.runtime
+            .sendMessage({
+              type: 'OFFSCREEN_GET_DIAGNOSTIC',
+              payload: {}
+            } as ExtensionMessage)
+            .then((res: any) => {
+              if (res?.data) {
+                cacheP2PDiagnosticSnapshot(res.data);
+              }
+            })
+            .catch(() => {});
+      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, graceful ? 450 : 350));
+      await Promise.race([closeOrSnapshotPromise, timeoutPromise]);
     }
     await closeOffscreenDocument().catch(() => {});
   }
 
   public async checkHealth(room: RoomStateInfo, now: number = Date.now()): Promise<TransportHealthResult> {
-    const canCheckOffscreen = typeof chrome !== 'undefined' && Boolean((chrome as any)?.offscreen?.hasDocument);
+    const canCheckOffscreen =
+      typeof chrome !== 'undefined' &&
+      (typeof (chrome.runtime as any)?.getContexts === 'function' ||
+        Boolean((chrome as any)?.offscreen?.hasDocument));
     const offscreenAlive = canCheckOffscreen ? await hasOffscreenDocument() : true;
     const isDead =
       !offscreenAlive ||
@@ -221,6 +251,9 @@ export class P2PTransport implements IRoomTransport {
     }
 
     if (type === 'OFFSCREEN_P2P_STATUS') {
+      if (payload?.diagnostic) {
+        cacheP2PDiagnosticSnapshot(payload.diagnostic);
+      }
       if (payload?.status === 'DISCONNECTED') {
         this.callbacks.onTerminalDisconnect('ERR_P2P_CONNECTION_LOST', false);
         return;

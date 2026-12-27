@@ -2,13 +2,32 @@ import { ExtensionMessage } from '../../types/protocol';
 
 let creatingOffscreen: Promise<void> | null = null;
 
+export async function hasOffscreenDocument(): Promise<boolean> {
+  if (typeof chrome === 'undefined') return false;
+  try {
+    if (typeof (chrome.runtime as any)?.getContexts === 'function') {
+      const contexts = await (chrome.runtime as any).getContexts({
+        contextTypes: ['OFFSCREEN_DOCUMENT']
+      });
+      if (Array.isArray(contexts)) {
+        return contexts.length > 0;
+      }
+    }
+    if (typeof (chrome as any).offscreen?.hasDocument === 'function') {
+      return Boolean(await (chrome as any).offscreen.hasDocument());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureOffscreenDocument(): Promise<void> {
   if (typeof chrome === 'undefined' || !(chrome as any).offscreen) return;
 
   const offscreenUrl = 'src/offscreen/index.html';
-  if ((chrome as any).offscreen.hasDocument) {
-    const hasDoc = await (chrome as any).offscreen.hasDocument();
-    if (hasDoc) return;
+  if (await hasOffscreenDocument()) {
+    return;
   }
 
   if (creatingOffscreen) {
@@ -77,23 +96,11 @@ export async function sendOffscreenMessage(
   return undefined;
 }
 
-export async function hasOffscreenDocument(): Promise<boolean> {
-  if (typeof chrome === 'undefined' || !(chrome as any).offscreen?.hasDocument) return false;
-  try {
-    return Boolean(await (chrome as any).offscreen.hasDocument());
-  } catch {
-    return false;
-  }
-}
-
 export async function closeOffscreenDocument(): Promise<void> {
   if (typeof chrome === 'undefined' || !(chrome as any).offscreen) return;
 
   try {
-    if ((chrome as any).offscreen.hasDocument) {
-      const hasDoc = await (chrome as any).offscreen.hasDocument();
-      if (!hasDoc) return;
-    }
+    if (!(await hasOffscreenDocument())) return;
     await (chrome as any).offscreen.closeDocument();
     console.log('[Background] Offscreen Document 已關閉');
   } catch {

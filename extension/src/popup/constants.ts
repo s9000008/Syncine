@@ -4,6 +4,7 @@ export const CHROME_STORE_URL =
 // 屬於使用者輸入校驗或正常房間業務邏輯狀態之提示碼（非系統/網路故障，不顯示 GitHub Issue 回報與診斷複製按鈕）
 export const NON_REPORTABLE_ERROR_CODES = new Set<string>([
   'ERR_AUDIT_REJECTED',
+  'ERR_P2P_APPROVAL_TIMEOUT',
   'ERR_INVALID_CODE',
   'ERR_CUSTOM_IP_REQUIRED',
   'ERR_ROOM_NOT_FOUND',

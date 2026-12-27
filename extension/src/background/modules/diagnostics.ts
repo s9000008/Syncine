@@ -12,6 +12,7 @@ import { sanitizeLog } from '../../utils/sanitize';
 const MAX_DIAGNOSTIC_EVENTS = 40;
 const CONTENTION_ERROR_CODE = 'ERR_PLAYBACK_CONTENTION';
 export const MAX_GITHUB_URL_BODY_CHARS = 3500;
+export const LAST_P2P_DIAGNOSTIC_SESSION_KEY = 'syncine_last_p2p_diagnostic_snapshot';
 
 export interface BackgroundDiagnosticEvent {
   timestamp: string;
@@ -24,6 +25,91 @@ export type { ReportCategory, DiagnosticReportRequestPayload, UnifiedDiagnosticR
 
 const diagnosticBuffer: BackgroundDiagnosticEvent[] = [];
 let lastContentionLoggedAt = 0;
+let lastP2PDiagnosticSnapshot: Partial<P2PDiagnosticData> | null = null;
+
+function hasUsefulP2PDiagnostic(snapshot?: Partial<P2PDiagnosticData> | null): boolean {
+  if (!snapshot || typeof snapshot !== 'object') return false;
+  if (Array.isArray(snapshot.recentLogs) && snapshot.recentLogs.length > 0) return true;
+  if (snapshot.selectedPairSummary) return true;
+  if (Array.isArray(snapshot.stunErrors) && snapshot.stunErrors.length > 0) return true;
+  const ice = snapshot.iceStateSummary;
+  if (
+    ice &&
+    ((ice.signalingState && ice.signalingState !== 'n/a') ||
+      (ice.iceGatheringState && ice.iceGatheringState !== 'n/a') ||
+      (ice.iceConnectionState && ice.iceConnectionState !== 'n/a') ||
+      (ice.connectionState && ice.connectionState !== 'n/a'))
+  ) {
+    return true;
+  }
+  const c = snapshot.candidatesSummary;
+  if (c && ((c.host || 0) > 0 || (c.srflx || 0) > 0 || (c.prflx || 0) > 0 || (c.relay || 0) > 0)) {
+    return true;
+  }
+  const rc = snapshot.remoteCandidatesSummary;
+  if (rc && ((rc.host || 0) > 0 || (rc.srflx || 0) > 0 || (rc.prflx || 0) > 0 || (rc.relay || 0) > 0)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 暫存最近一次有效的 P2P 診斷快照（記憶體 + chrome.storage.session 雙寫），防止 Offscreen 關閉後回報遺失
+ */
+export function cacheP2PDiagnosticSnapshot(snapshot?: Partial<P2PDiagnosticData> | null): void {
+  if (!hasUsefulP2PDiagnostic(snapshot)) return;
+  const incomingLogsCount = Array.isArray(snapshot?.recentLogs) ? snapshot!.recentLogs.length : 0;
+  const existingLogsCount = Array.isArray(lastP2PDiagnosticSnapshot?.recentLogs)
+    ? lastP2PDiagnosticSnapshot!.recentLogs.length
+    : 0;
+  if (existingLogsCount > 0 && incomingLogsCount === 0) {
+    return;
+  }
+
+  lastP2PDiagnosticSnapshot = {
+    ...snapshot,
+    candidatesSummary: snapshot?.candidatesSummary ? { ...snapshot.candidatesSummary } : undefined,
+    remoteCandidatesSummary: snapshot?.remoteCandidatesSummary ? { ...snapshot.remoteCandidatesSummary } : undefined,
+    iceStateSummary: snapshot?.iceStateSummary ? { ...snapshot.iceStateSummary } : undefined,
+    selectedPairSummary: snapshot?.selectedPairSummary ? { ...snapshot.selectedPairSummary } : undefined,
+    stunErrors: Array.isArray(snapshot?.stunErrors) ? [...snapshot!.stunErrors] : undefined,
+    recentLogs: Array.isArray(snapshot?.recentLogs) ? snapshot!.recentLogs.slice(-30) : undefined
+  };
+
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.set) {
+      void chrome.storage.session.set({
+        [LAST_P2P_DIAGNOSTIC_SESSION_KEY]: lastP2PDiagnosticSnapshot
+      });
+    }
+  } catch {}
+}
+
+export function clearCachedP2PDiagnosticSnapshot(): void {
+  lastP2PDiagnosticSnapshot = null;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.remove) {
+      void chrome.storage.session.remove(LAST_P2P_DIAGNOSTIC_SESSION_KEY);
+    }
+  } catch {}
+}
+
+export async function getCachedP2PDiagnosticSnapshot(): Promise<Partial<P2PDiagnosticData> | null> {
+  if (lastP2PDiagnosticSnapshot) {
+    return lastP2PDiagnosticSnapshot;
+  }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session?.get) {
+      const stored = await chrome.storage.session.get(LAST_P2P_DIAGNOSTIC_SESSION_KEY);
+      const saved = stored?.[LAST_P2P_DIAGNOSTIC_SESSION_KEY] as Partial<P2PDiagnosticData> | undefined;
+      if (hasUsefulP2PDiagnostic(saved)) {
+        lastP2PDiagnosticSnapshot = saved!;
+        return lastP2PDiagnosticSnapshot;
+      }
+    }
+  } catch {}
+  return null;
+}
 
 function redactSensitiveStrings(text: string): string {
   const ipMasked = sanitizeIp(text);
@@ -141,6 +227,7 @@ export function getDiagnosticEventsSnapshot(): BackgroundDiagnosticEvent[] {
 export function clearDiagnosticEventsForTest(): void {
   diagnosticBuffer.length = 0;
   lastContentionLoggedAt = 0;
+  lastP2PDiagnosticSnapshot = null;
 }
 
 function getRoomRoleLabel(roomState: RoomStateInfo | null): string {
@@ -396,11 +483,45 @@ export function buildUnifiedDiagnosticReport(params: {
       const p2pDiag = params.p2pDiagnostic;
       const p2pStatus = p2pDiag?.status || roomState?.p2pStatus || 'DISCONNECTED';
       const retryCount = typeof p2pDiag?.retryCount === 'number' ? p2pDiag.retryCount : 0;
-      const cands = p2pDiag?.candidatesSummary || { host: 0, srflx: 0, relay: 0 };
+      const cands = p2pDiag?.candidatesSummary || { host: 0, srflx: 0, prflx: 0, relay: 0 };
+      const remoteCands = p2pDiag?.remoteCandidatesSummary;
+      const iceStates = p2pDiag?.iceStateSummary;
+      const pair = p2pDiag?.selectedPairSummary;
+      const stunErrors = Array.isArray(p2pDiag?.stunErrors) ? p2pDiag!.stunErrors : [];
 
       out.push(`- **P2P 連線狀態 (P2PStatus)**: ${p2pStatus}`);
       out.push(`- **退避重試次數 (retryCount)**: ${retryCount} 次`);
-      out.push(`- **ICE 候選者計數摘要**: host: ${cands.host}, srflx: ${cands.srflx}, relay: ${cands.relay}`);
+      out.push(
+        `- **ICE 候選者計數摘要 (本機)**: host: ${cands.host}, srflx: ${cands.srflx}, prflx: ${cands.prflx ?? 0}, relay: ${cands.relay}`
+      );
+      if (remoteCands) {
+        out.push(
+          `- **ICE 候選者計數摘要 (遠端)**: host: ${remoteCands.host}, srflx: ${remoteCands.srflx}, prflx: ${remoteCands.prflx ?? 0}, relay: ${remoteCands.relay}`
+        );
+      }
+      if (
+        iceStates &&
+        ((iceStates.signalingState && iceStates.signalingState !== 'n/a') ||
+          (iceStates.iceGatheringState && iceStates.iceGatheringState !== 'n/a') ||
+          (iceStates.iceConnectionState && iceStates.iceConnectionState !== 'n/a') ||
+          (iceStates.connectionState && iceStates.connectionState !== 'n/a'))
+      ) {
+        out.push(
+          `- **WebRTC 狀態快照**: signaling=${iceStates.signalingState || 'n/a'} | iceGathering=${iceStates.iceGatheringState || 'n/a'} | iceConnection=${iceStates.iceConnectionState || 'n/a'} | connection=${iceStates.connectionState || 'n/a'}`
+        );
+      }
+      if (pair) {
+        const localLabel = `${pair.localType || 'unknown'}/${pair.localProtocol || '?'}`;
+        const remoteLabel = `${pair.remoteType || 'unknown'}/${pair.remoteProtocol || '?'}`;
+        const rttLabel = typeof pair.currentRoundTripTimeMs === 'number' ? `${pair.currentRoundTripTimeMs}ms` : 'n/a';
+        out.push(
+          `- **Candidate Pair 摘要**: ${localLabel} -> ${remoteLabel} | state=${pair.state || 'unknown'} | nominated=${pair.nominated ? 'Y' : 'N'} | rtt=${rttLabel} | req=${pair.requestsSent ?? 0}/resp=${pair.responsesReceived ?? 0}`
+        );
+      }
+      if (stunErrors.length > 0) {
+        const errList = stunErrors.map((e) => redactSensitiveStrings(String(e))).join(', ');
+        out.push(`- **STUN 錯誤摘要**: ${errList}`);
+      }
 
       const structuredLogs = Array.isArray(p2pDiag?.recentLogs) ? p2pDiag!.recentLogs.slice(-p2pLimit) : [];
       if (structuredLogs.length > 0) {

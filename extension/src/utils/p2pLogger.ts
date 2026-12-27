@@ -1,4 +1,10 @@
-import { P2PLogEvent, P2PDiagnosticData, P2PStatus } from '../types/protocol';
+import {
+  P2PCandidatePairSummary,
+  P2PDiagnosticData,
+  P2PIceStateSummary,
+  P2PLogEvent,
+  P2PStatus
+} from '../types/protocol';
 import { APP_VERSION } from '../version';
 
 /**
@@ -57,6 +63,37 @@ export function sanitizeDetails(details?: Record<string, any>): Record<string, a
   return sanitized;
 }
 
+export type IceCandidateKind = 'host' | 'srflx' | 'prflx' | 'relay';
+
+export interface IceCandidateCounts {
+  host: number;
+  srflx: number;
+  prflx: number;
+  relay: number;
+}
+
+export interface StunErrorEntry {
+  errorCode: number;
+  url?: string;
+  count: number;
+}
+
+/**
+ * 清理 STUN/TURN URL，僅保留 scheme 與 host[:port]，剝除路徑、查詢與敏感資訊
+ */
+export function sanitizeStunUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  const match = trimmed.match(/^(stuns?|turns?):([^/?#\s]+)/i);
+  if (match) {
+    const scheme = match[1].toLowerCase();
+    const hostPort = sanitizeIp(match[2].replace(/^\/\//, '').split('@').pop() || '');
+    return hostPort ? `${scheme}:${hostPort}` : undefined;
+  }
+  return sanitizeIp(trimmed).slice(0, 80);
+}
+
 /**
  * P2P 環形記憶體日誌管理器 (FIFO Ring Buffer)
  */
@@ -64,7 +101,16 @@ export class P2PLogger {
   private static instance: P2PLogger;
   private readonly MAX_LOGS = 60;
   private buffer: P2PLogEvent[] = [];
-  private candidatesCount = { host: 0, srflx: 0, relay: 0 };
+  private candidatesCount: IceCandidateCounts = { host: 0, srflx: 0, prflx: 0, relay: 0 };
+  private remoteCandidatesCount: IceCandidateCounts = { host: 0, srflx: 0, prflx: 0, relay: 0 };
+  private iceStateSummary: P2PIceStateSummary = {
+    signalingState: 'n/a',
+    iceGatheringState: 'n/a',
+    iceConnectionState: 'n/a',
+    connectionState: 'n/a'
+  };
+  private selectedPairSummary?: P2PCandidatePairSummary;
+  private stunErrorCounts: Map<string, StunErrorEntry> = new Map();
   private startTime = Date.now();
 
   public static getInstance(): P2PLogger {
@@ -94,26 +140,107 @@ export class P2PLogger {
     }
     this.buffer.push(entry);
 
-    // 統計候選者類型
-    if (stage === 'STUN_GATHER' && cleanDetails?.type) {
-      const type = cleanDetails.type as 'host' | 'srflx' | 'relay';
+    // 統計本機候選者類型
+    if (stage === 'STUN_GATHER' && cleanDetails?.type && cleanDetails?.direction !== 'remote') {
+      const type = cleanDetails.type as IceCandidateKind;
       if (type in this.candidatesCount) {
         this.candidatesCount[type]++;
       }
     }
   }
 
+  public recordRemoteCandidate(type: IceCandidateKind, source: 'sdp' | 'trickle' = 'trickle'): void {
+    if (type in this.remoteCandidatesCount) {
+      this.remoteCandidatesCount[type]++;
+    }
+    this.record('STUN_GATHER', `遠端 ICE 候選者 (${type})`, 'INFO', {
+      type,
+      direction: 'remote',
+      source
+    });
+  }
+
+  public reconcileRemoteCandidatesFromStats(counts: Partial<IceCandidateCounts>): void {
+    const keys: IceCandidateKind[] = ['host', 'srflx', 'prflx', 'relay'];
+    for (const k of keys) {
+      const val = typeof counts[k] === 'number' && Number.isFinite(counts[k]!) ? Math.max(0, Math.floor(counts[k]!)) : 0;
+      if (val > this.remoteCandidatesCount[k]) {
+        this.remoteCandidatesCount[k] = val;
+      }
+    }
+  }
+
+  public updateIceStateSummary(patch: Partial<P2PIceStateSummary>): void {
+    this.iceStateSummary = {
+      ...this.iceStateSummary,
+      ...patch
+    };
+  }
+
+  public setSelectedPairSummary(summary?: P2PCandidatePairSummary): void {
+    if (!summary) return;
+    this.selectedPairSummary = { ...summary };
+  }
+
+  public recordStunCandidateError(errorCode: number, rawUrl?: string): void {
+    const code = Number.isFinite(errorCode) ? Math.floor(errorCode) : 0;
+    const cleanUrl = sanitizeStunUrl(rawUrl);
+    const key = `${code}@${cleanUrl || 'unknown'}`;
+    const existing = this.stunErrorCounts.get(key);
+    if (existing) {
+      existing.count += 1;
+      return;
+    }
+    const entry: StunErrorEntry = {
+      errorCode: code,
+      ...(cleanUrl ? { url: cleanUrl } : {}),
+      count: 1
+    };
+    this.stunErrorCounts.set(key, entry);
+    this.record('STUN_GATHER', `STUN/ICE 錯誤 (${code})`, 'WARN', {
+      errorCode: code,
+      ...(cleanUrl ? { url: cleanUrl } : {})
+    });
+  }
+
   public getRecentLogs(limit: number = 30): P2PLogEvent[] {
     return this.buffer.slice(-limit);
   }
 
-  public getCandidatesSummary() {
+  public getCandidatesSummary(): IceCandidateCounts {
     return { ...this.candidatesCount };
+  }
+
+  public getRemoteCandidatesSummary(): IceCandidateCounts {
+    return { ...this.remoteCandidatesCount };
+  }
+
+  public getIceStateSummary(): P2PIceStateSummary {
+    return { ...this.iceStateSummary };
+  }
+
+  public getSelectedPairSummary(): P2PCandidatePairSummary | undefined {
+    return this.selectedPairSummary ? { ...this.selectedPairSummary } : undefined;
+  }
+
+  public getStunErrorsSummary(): string[] {
+    return Array.from(this.stunErrorCounts.values()).map(
+      (item) => `${item.errorCode}${item.url ? `@${item.url}` : ''}${item.count > 1 ? ` (x${item.count})` : ''}`
+    );
   }
 
   public reset(): void {
     this.buffer = [];
-    this.candidatesCount = { host: 0, srflx: 0, relay: 0 };
+    this.candidatesCount = { host: 0, srflx: 0, prflx: 0, relay: 0 };
+    this.remoteCandidatesCount = { host: 0, srflx: 0, prflx: 0, relay: 0 };
+    this.iceStateSummary = {
+      signalingState: 'n/a',
+      iceGatheringState: 'n/a',
+      iceConnectionState: 'n/a',
+      connectionState: 'n/a'
+    };
+    this.selectedPairSummary = undefined;
+    this.stunErrorCounts.clear();
     this.startTime = Date.now();
   }
 
@@ -147,11 +274,37 @@ export class P2PLogger {
       `- **狀態**: ${status}`,
       `- **錯誤碼**: ${errorCode}`,
       `- **重試**: ${retryCount} 次重試`,
-      `- **ICE 候選者收集摘要**: host: ${this.candidatesCount.host}, srflx: ${this.candidatesCount.srflx}, relay: ${this.candidatesCount.relay}`,
-      '',
-      '#### 📜 日誌',
-      '```text'
+      `- **ICE 候選者收集摘要 (本機)**: host: ${this.candidatesCount.host}, srflx: ${this.candidatesCount.srflx}, prflx: ${this.candidatesCount.prflx}, relay: ${this.candidatesCount.relay}`,
+      `- **ICE 候選者收集摘要 (遠端)**: host: ${this.remoteCandidatesCount.host}, srflx: ${this.remoteCandidatesCount.srflx}, prflx: ${this.remoteCandidatesCount.prflx}, relay: ${this.remoteCandidatesCount.relay}`
     ];
+
+    if (
+      this.iceStateSummary.signalingState !== 'n/a' ||
+      this.iceStateSummary.iceGatheringState !== 'n/a' ||
+      this.iceStateSummary.iceConnectionState !== 'n/a' ||
+      this.iceStateSummary.connectionState !== 'n/a'
+    ) {
+      lines.push(
+        `- **WebRTC 狀態快照**: signaling=${this.iceStateSummary.signalingState} | iceGathering=${this.iceStateSummary.iceGatheringState} | iceConnection=${this.iceStateSummary.iceConnectionState} | connection=${this.iceStateSummary.connectionState}`
+      );
+    }
+
+    if (this.selectedPairSummary) {
+      const p = this.selectedPairSummary;
+      const localLabel = `${p.localType || 'unknown'}/${p.localProtocol || '?'}`;
+      const remoteLabel = `${p.remoteType || 'unknown'}/${p.remoteProtocol || '?'}`;
+      const rttLabel = typeof p.currentRoundTripTimeMs === 'number' ? `${p.currentRoundTripTimeMs}ms` : 'n/a';
+      lines.push(
+        `- **Candidate Pair 摘要**: ${localLabel} -> ${remoteLabel} | state=${p.state || 'unknown'} | nominated=${p.nominated ? 'Y' : 'N'} | rtt=${rttLabel} | req=${p.requestsSent ?? 0}/resp=${p.responsesReceived ?? 0}`
+      );
+    }
+
+    const stunErrors = this.getStunErrorsSummary();
+    if (stunErrors.length > 0) {
+      lines.push(`- **STUN 錯誤摘要**: ${stunErrors.join(', ')}`);
+    }
+
+    lines.push('', '#### 📜 日誌', '```text');
 
     logs.forEach((log) => {
       const timeStr = new Date(log.timestamp).toTimeString().split(' ')[0];

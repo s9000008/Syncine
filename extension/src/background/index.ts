@@ -11,6 +11,8 @@ import { sanitizeLog } from '../utils/sanitize';
 import { parseConnectionCode } from '../utils/connectionParser';
 import {
   buildUnifiedDiagnosticReport,
+  cacheP2PDiagnosticSnapshot,
+  getCachedP2PDiagnosticSnapshot,
   recordContentionDiagnostic,
   recordDiagnosticEvent
 } from './modules/diagnostics';
@@ -28,7 +30,7 @@ import {
   setTransportHealthCheckHandler,
   syncKeepAliveAlarm
 } from './modules/keepAlive';
-import { sendOffscreenMessage } from './modules/offscreenManager';
+import { hasOffscreenDocument, sendOffscreenMessage } from './modules/offscreenManager';
 import {
   broadcastRoomState,
   broadcastToVideoTabs,
@@ -411,39 +413,44 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             return;
           }
 
-          sendOffscreenMessage({
-            type: 'OFFSCREEN_GET_DIAGNOSTIC',
-            payload: { errorCode: requestedCode }
-          } as ExtensionMessage)
-            .then((res) => {
-              const p2pData = res?.success ? res?.data : undefined;
-              const report = buildUnifiedDiagnosticReport({
-                roomState: currentRoomState,
-                category: requestedCategory,
-                mode: requestedMode,
-                errorCode: requestedCode,
-                hostname: requestedHostname,
-                platformId: requestedPlatformId,
-                isSupportedSite: requestedIsSupported,
-                userSummary: requestedSummary,
-                p2pDiagnostic: p2pData,
-                p2pMarkdown: p2pData?.markdownReport
-              });
-              sendResponse({ success: true, data: report });
-            })
-            .catch(() => {
-              const report = buildUnifiedDiagnosticReport({
-                roomState: currentRoomState,
-                category: requestedCategory,
-                mode: requestedMode,
-                errorCode: requestedCode,
-                hostname: requestedHostname,
-                platformId: requestedPlatformId,
-                isSupportedSite: requestedIsSupported,
-                userSummary: requestedSummary
-              });
-              sendResponse({ success: true, data: report });
+          void (async () => {
+            let p2pData: any = undefined;
+            const offscreenAlive = await hasOffscreenDocument();
+            if (offscreenAlive) {
+              try {
+                const res = await sendOffscreenMessage({
+                  type: 'OFFSCREEN_GET_DIAGNOSTIC',
+                  payload: { errorCode: requestedCode }
+                } as ExtensionMessage);
+                if (res?.success && res?.data) {
+                  p2pData = res.data;
+                  cacheP2PDiagnosticSnapshot(p2pData);
+                }
+              } catch {}
+            }
+
+            const hasLiveLogs = Array.isArray(p2pData?.recentLogs) && p2pData.recentLogs.length > 0;
+            if (!hasLiveLogs) {
+              const cached = await getCachedP2PDiagnosticSnapshot();
+              if (cached) {
+                p2pData = cached;
+              }
+            }
+
+            const report = buildUnifiedDiagnosticReport({
+              roomState: currentRoomState,
+              category: requestedCategory,
+              mode: requestedMode,
+              errorCode: requestedCode,
+              hostname: requestedHostname,
+              platformId: requestedPlatformId,
+              isSupportedSite: requestedIsSupported,
+              userSummary: requestedSummary,
+              p2pDiagnostic: p2pData,
+              p2pMarkdown: p2pData?.markdownReport
             });
+            sendResponse({ success: true, data: report });
+          })();
         });
         return true;
       }
@@ -471,6 +478,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
             type: 'CS_ROOM_STATE_CHANGED',
             payload: nextState
           });
+        }
+        break;
+      }
+
+      case 'CS_CONNECTION_STATUS_CHANGED': {
+        if (payload?.diagnostic) {
+          cacheP2PDiagnosticSnapshot(payload.diagnostic);
         }
         break;
       }

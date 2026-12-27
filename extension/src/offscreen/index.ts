@@ -3,14 +3,17 @@ import {
   P2PStatus,
   ExtensionMessage,
   JoinRequest,
+  P2PCandidatePairSummary,
   P2PDiagnosticData,
   SyncSequenceState,
   applySyncSequence,
   validateSyncData
 } from '../types/protocol';
-import { P2PLogger } from '../utils/p2pLogger';
+import { IceCandidateKind, P2PLogger } from '../utils/p2pLogger';
 import { sanitizeLog } from '../utils/sanitize';
 import { APP_VERSION } from '../version';
+
+export const P2P_APPROVAL_TIMEOUT_SEC = 30;
 
 console.log('[Syncine Offscreen] WebRTC Offscreen Document (PeerJS Engine) 已啟動');
 
@@ -74,6 +77,7 @@ export class PeerJSWebRTCManager {
   // 診斷日誌與重試追蹤
   private logger = P2PLogger.getInstance();
   private retryCount: number = 0;
+  private trackedPeerConnections: Set<RTCPeerConnection> = new Set();
 
   // 觀眾專屬：與房主的直連通道
   private guestConnection: DataConnection | null = null;
@@ -89,23 +93,242 @@ export class PeerJSWebRTCManager {
     }
   }
 
+  private parseCandidateType(candidateStr?: string): IceCandidateKind | null {
+    if (!candidateStr || typeof candidateStr !== 'string') return null;
+    const match = candidateStr.match(/\btyp\s+(host|srflx|prflx|relay)\b/i);
+    return match ? (match[1].toLowerCase() as IceCandidateKind) : null;
+  }
+
+  private recordRemoteCandidateOnce(
+    pc: RTCPeerConnection,
+    candidateLine: string,
+    source: 'sdp' | 'trickle'
+  ): void {
+    const type = this.parseCandidateType(candidateLine);
+    if (!type) return;
+    let seen = (pc as any).__syncineRemoteCandKeys as Set<string> | undefined;
+    if (!seen) {
+      seen = new Set<string>();
+      (pc as any).__syncineRemoteCandKeys = seen;
+    }
+    const normalizedKey = candidateLine.trim().replace(/^a=/, '').slice(0, 120);
+    if (seen.has(normalizedKey)) return;
+    seen.add(normalizedKey);
+    this.logger.recordRemoteCandidate(type, source);
+  }
+
+  private extractRemoteCandidatesFromSdp(pc: RTCPeerConnection, sdp?: string): void {
+    if (!sdp || typeof sdp !== 'string') return;
+    const lines = sdp.split(/\r?\n/);
+    for (const line of lines) {
+      if (line.startsWith('a=candidate:') || line.startsWith('candidate:')) {
+        this.recordRemoteCandidateOnce(pc, line, 'sdp');
+      }
+    }
+  }
+
+  public async capturePcStats(
+    pc: RTCPeerConnection,
+    timeoutMs: number = 300
+  ): Promise<P2PCandidatePairSummary | undefined> {
+    if (!pc || typeof pc.getStats !== 'function') return undefined;
+    try {
+      const stats = await Promise.race<RTCStatsReport | null>([
+        pc.getStats().catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs))
+      ]);
+      if (!stats) return undefined;
+
+      const localCandidates = new Map<string, any>();
+      const remoteCandidates = new Map<string, any>();
+      const candidatePairs: any[] = [];
+      let selectedPairId: string | undefined;
+      const remoteTypeCounts = { host: 0, srflx: 0, prflx: 0, relay: 0 };
+
+      const entries: any[] = [];
+      if (typeof (stats as any).forEach === 'function') {
+        (stats as any).forEach((report: any) => {
+          if (report) entries.push(report);
+        });
+      } else if (typeof (stats as any).values === 'function') {
+        for (const report of (stats as any).values()) {
+          if (report) entries.push(report);
+        }
+      }
+
+      for (const report of entries) {
+        if (report.type === 'local-candidate' && report.id) {
+          localCandidates.set(report.id, report);
+        } else if (report.type === 'remote-candidate' && report.id) {
+          remoteCandidates.set(report.id, report);
+          const rType = String(report.candidateType || '').toLowerCase();
+          if (rType === 'host' || rType === 'srflx' || rType === 'prflx' || rType === 'relay') {
+            remoteTypeCounts[rType] += 1;
+          }
+        } else if (report.type === 'candidate-pair') {
+          candidatePairs.push(report);
+        } else if (report.type === 'transport' && typeof report.selectedCandidatePairId === 'string') {
+          selectedPairId = report.selectedCandidatePairId;
+        }
+      }
+
+      this.logger.reconcileRemoteCandidatesFromStats(remoteTypeCounts);
+      if (candidatePairs.length === 0) return undefined;
+
+      const picked =
+        (selectedPairId ? candidatePairs.find((p) => p.id === selectedPairId) : undefined) ||
+        candidatePairs.find((p) => p.selected === true) ||
+        candidatePairs.find((p) => p.nominated === true && p.state === 'succeeded') ||
+        candidatePairs.find((p) => p.state === 'succeeded') ||
+        candidatePairs.find((p) => p.nominated === true) ||
+        candidatePairs.reduce((best, curr) => {
+          const bestScore = (Number(best?.requestsSent) || 0) + (Number(best?.responsesReceived) || 0);
+          const currScore = (Number(curr?.requestsSent) || 0) + (Number(curr?.responsesReceived) || 0);
+          return currScore > bestScore ? curr : best;
+        }, candidatePairs[0]);
+
+      if (!picked) return undefined;
+      const localCand = picked.localCandidateId ? localCandidates.get(picked.localCandidateId) : undefined;
+      const remoteCand = picked.remoteCandidateId ? remoteCandidates.get(picked.remoteCandidateId) : undefined;
+
+      const rttSec =
+        typeof picked.currentRoundTripTime === 'number' && Number.isFinite(picked.currentRoundTripTime)
+          ? picked.currentRoundTripTime
+          : undefined;
+
+      const summary: P2PCandidatePairSummary = {
+        state: typeof picked.state === 'string' ? picked.state : 'unknown',
+        nominated: typeof picked.nominated === 'boolean' ? picked.nominated : undefined,
+        localType: typeof localCand?.candidateType === 'string' ? localCand.candidateType : undefined,
+        localProtocol: typeof localCand?.protocol === 'string' ? localCand.protocol : undefined,
+        remoteType: typeof remoteCand?.candidateType === 'string' ? remoteCand.candidateType : undefined,
+        remoteProtocol: typeof remoteCand?.protocol === 'string' ? remoteCand.protocol : undefined,
+        currentRoundTripTimeMs: typeof rttSec === 'number' ? Math.round(rttSec * 1000) : undefined,
+        requestsSent: typeof picked.requestsSent === 'number' ? picked.requestsSent : undefined,
+        responsesReceived: typeof picked.responsesReceived === 'number' ? picked.responsesReceived : undefined
+      };
+
+      this.logger.setSelectedPairSummary(summary);
+      return summary;
+    } catch {
+      return undefined;
+    }
+  }
+
+  public async captureActiveStatsBeforeSnapshot(timeoutMs: number = 300): Promise<void> {
+    const pcs = new Set<RTCPeerConnection>(this.trackedPeerConnections);
+    const collectFromConn = (conn?: DataConnection | null) => {
+      const pc = (conn as any)?.peerConnection as RTCPeerConnection | undefined;
+      if (pc) pcs.add(pc);
+    };
+    collectFromConn(this.guestConnection);
+    this.activeConnections.forEach((conn) => collectFromConn(conn));
+    this.pendingRequests.forEach((conn) => collectFromConn(conn));
+
+    if (pcs.size === 0) return;
+    await Promise.all(Array.from(pcs).map((pc) => this.capturePcStats(pc, timeoutMs).catch(() => undefined)));
+  }
+
   private attachIceLogger(conn: DataConnection) {
     try {
-      const bindPc = () => {
+      const bindPc = (): boolean => {
         const pc = (conn as any)?.peerConnection as RTCPeerConnection | undefined;
-        if (!pc || (pc as any).__syncineIceLogged) return;
+        if (!pc) return false;
+        if ((pc as any).__syncineIceLogged) return true;
         (pc as any).__syncineIceLogged = true;
+        this.trackedPeerConnections.add(pc);
+
+        // 初始化當下四項 WebRTC 狀態並掃描既有的遠端 SDP
+        this.logger.updateIceStateSummary({
+          signalingState: pc.signalingState,
+          iceGatheringState: pc.iceGatheringState,
+          iceConnectionState: pc.iceConnectionState,
+          connectionState: pc.connectionState
+        });
+        if (pc.remoteDescription?.sdp) {
+          this.extractRemoteCandidatesFromSdp(pc, pc.remoteDescription.sdp);
+        }
+
+        // 1. 本機 ICE Candidate 收集（支援 host / srflx / prflx / relay）
         pc.addEventListener('icecandidate', (event: RTCPeerConnectionIceEvent) => {
           const cand = event.candidate?.candidate;
           if (!cand) return;
-          const match = cand.match(/\btyp\s+(host|srflx|relay)\b/i);
-          const type = (match ? match[1].toLowerCase() : 'host') as 'host' | 'srflx' | 'relay';
-          this.logger.record('STUN_GATHER', `ICE 候選者 (${type})`, 'INFO', { type });
+          const type = this.parseCandidateType(cand) || 'host';
+          this.logger.record('STUN_GATHER', `ICE 候選者 (${type})`, 'INFO', { type, direction: 'local' });
         });
+
+        // 2. 四項 WebRTC 狀態機變遷
+        pc.addEventListener('signalingstatechange', () => {
+          const state = pc.signalingState;
+          this.logger.updateIceStateSummary({ signalingState: state });
+          this.logger.record('ICE_STATE', `signaling=${state}`, 'INFO', { signalingState: state });
+          if (pc.remoteDescription?.sdp) {
+            this.extractRemoteCandidatesFromSdp(pc, pc.remoteDescription.sdp);
+          }
+        });
+
+        pc.addEventListener('icegatheringstatechange', () => {
+          const state = pc.iceGatheringState;
+          this.logger.updateIceStateSummary({ iceGatheringState: state });
+          this.logger.record('ICE_STATE', `iceGathering=${state}`, 'INFO', { iceGatheringState: state });
+        });
+
+        pc.addEventListener('iceconnectionstatechange', () => {
+          const state = pc.iceConnectionState;
+          this.logger.updateIceStateSummary({ iceConnectionState: state });
+          const level = state === 'failed' || state === 'disconnected' ? 'WARN' : 'INFO';
+          this.logger.record('ICE_STATE', `iceConnection=${state}`, level, { iceConnectionState: state });
+          if (state === 'connected' || state === 'completed' || state === 'disconnected' || state === 'failed') {
+            void this.capturePcStats(pc);
+          }
+        });
+
+        pc.addEventListener('connectionstatechange', () => {
+          const state = pc.connectionState;
+          this.logger.updateIceStateSummary({ connectionState: state });
+          const level = state === 'failed' || state === 'disconnected' ? 'WARN' : 'INFO';
+          this.logger.record('ICE_STATE', `connection=${state}`, level, { connectionState: state });
+          if (state === 'connected' || state === 'disconnected' || state === 'failed') {
+            void this.capturePcStats(pc);
+          }
+        });
+
+        // 3. 攔截遠端 Trickle ICE Candidate（非侵入式包裝 addIceCandidate）
+        if (typeof pc.addIceCandidate === 'function' && !(pc as any).__syncineAddIceWrapped) {
+          (pc as any).__syncineAddIceWrapped = true;
+          const originalAddIceCandidate = pc.addIceCandidate.bind(pc);
+          (pc as any).addIceCandidate = (candidate?: RTCIceCandidateInit | null, ...rest: any[]) => {
+            try {
+              const candStr = candidate && typeof candidate === 'object' ? candidate.candidate : undefined;
+              if (candStr) {
+                this.recordRemoteCandidateOnce(pc, candStr, 'trickle');
+              }
+            } catch {}
+            return (originalAddIceCandidate as any)(candidate, ...rest);
+          };
+        }
+
+        // 4. STUN / ICE 錯誤事件（嚴格禁止記錄本機 address IP）
+        pc.addEventListener('icecandidateerror', (event: any) => {
+          const errorCode = typeof event?.errorCode === 'number' ? event.errorCode : 0;
+          const url = typeof event?.url === 'string' ? event.url : undefined;
+          this.logger.recordStunCandidateError(errorCode, url);
+        });
+
+        return true;
       };
-      bindPc();
-      setTimeout(bindPc, 50);
-    } catch (e) {}
+
+      const retryDelays = [0, 30, 100, 300];
+      for (const delay of retryDelays) {
+        if (delay === 0) {
+          if (bindPc()) break;
+        } else {
+          setTimeout(() => {
+            bindPc();
+          }, delay);
+        }
+      }
+    } catch {}
   }
 
   public getDiagnosticData(errorCode?: string): P2PDiagnosticData {
@@ -133,6 +356,10 @@ export class PeerJSWebRTCManager {
       status: this.status,
       retryCount: this.retryCount,
       candidatesSummary: this.logger.getCandidatesSummary(),
+      remoteCandidatesSummary: this.logger.getRemoteCandidatesSummary(),
+      iceStateSummary: this.logger.getIceStateSummary(),
+      selectedPairSummary: this.logger.getSelectedPairSummary(),
+      stunErrors: this.logger.getStunErrorsSummary(),
       recentLogs: this.logger.getRecentLogs(30),
       markdownReport: report,
       githubIssueUrl: githubUrl
@@ -272,7 +499,7 @@ export class PeerJSWebRTCManager {
     }, 30000);
   }
 
-  private updateStatus(newStatus: P2PStatus) {
+  private updateStatus(newStatus: P2PStatus, diagnostic?: P2PDiagnosticData) {
     this.status = newStatus;
     const peerCount = this.getConnectedPeerCount();
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
@@ -280,7 +507,8 @@ export class PeerJSWebRTCManager {
         type: 'OFFSCREEN_P2P_STATUS',
         payload: {
           status: this.status,
-          peerCount
+          peerCount,
+          ...(diagnostic ? { diagnostic } : {})
         }
       } as ExtensionMessage).catch(() => {});
     }
@@ -331,6 +559,9 @@ export class PeerJSWebRTCManager {
     hostCurrentUrl?: string
   ): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
+      if (idRetryCount === 0) {
+        this.logger.reset();
+      }
       this.close(false);
       this.isLeavingGracefully = false;
       this.allowGuestControl = Boolean(allowGuestControl);
@@ -657,6 +888,9 @@ export class PeerJSWebRTCManager {
   // ----------------------------------------------------
   public joinRoom(roomId: string, userId: string, retryCount: number = 0): Promise<{ roomId: string }> {
     return new Promise((resolve, reject) => {
+      if (retryCount === 0) {
+        this.logger.reset();
+      }
       this.close(false);
       this.isLeavingGracefully = false;
       this.userId = userId;
@@ -670,23 +904,26 @@ export class PeerJSWebRTCManager {
 
       const MAX_RETRIES = 2;
       const handleRetry = (reason: string, error: Error) => {
-        this.logger.record('RETRY', `重試 (${reason})`, 'WARN', { retryCount: retryCount + 1, error: error.message });
-        if (retryCount < MAX_RETRIES) {
-          const delayMs = retryCount === 0 ? 1500 : 3000;
-          console.warn(`[Syncine P2P Guest] 握手/ICE 未就緒 (${reason})，正在啟動第 ${retryCount + 1}/${MAX_RETRIES} 次自動重試 (退避 ${delayMs}ms)...`);
-          // 重試期間靜默釋放舊 Peer，嚴禁發出 OFFSCREEN_P2P_STATUS(DISCONNECTED) 以免 Background 誤殺 Offscreen Document 中斷重試
-          this.close(false);
-          setTimeout(() => {
-            this.joinRoom(roomId, userId, retryCount + 1)
-              .then(resolve)
-              .catch(reject);
-          }, delayMs);
-        } else {
-          console.error(`[Syncine P2P Guest] 重試已達上限 (${MAX_RETRIES} 次)，P2P 穿透失敗，建議改用官方伺服器中繼模式`);
-          this.logger.record('ERROR', '重試達上限，穿透失敗', 'ERROR');
-          this.close(false);
-          reject(error);
-        }
+        void (async () => {
+          await this.captureActiveStatsBeforeSnapshot();
+          this.logger.record('RETRY', `重試 (${reason})`, 'WARN', { retryCount: retryCount + 1, error: error.message });
+          if (retryCount < MAX_RETRIES) {
+            const delayMs = retryCount === 0 ? 1500 : 3000;
+            console.warn(`[Syncine P2P Guest] 握手/ICE 未就緒 (${reason})，正在啟動第 ${retryCount + 1}/${MAX_RETRIES} 次自動重試 (退避 ${delayMs}ms)...`);
+            // 重試期間靜默釋放舊 Peer，嚴禁發出 OFFSCREEN_P2P_STATUS(DISCONNECTED) 以免 Background 誤殺 Offscreen Document 中斷重試
+            this.close(false);
+            setTimeout(() => {
+              this.joinRoom(roomId, userId, retryCount + 1)
+                .then(resolve)
+                .catch(reject);
+            }, delayMs);
+          } else {
+            console.error(`[Syncine P2P Guest] 重試已達上限 (${MAX_RETRIES} 次)，P2P 穿透失敗，建議改用官方伺服器中繼模式`);
+            this.logger.record('ERROR', '重試達上限，穿透失敗', 'ERROR');
+            this.close(false);
+            reject(error);
+          }
+        })();
       };
 
       const peer = new Peer(PEER_CONFIG);
@@ -734,7 +971,7 @@ export class PeerJSWebRTCManager {
             conn.send({ type: 'GUEST_POLL_APPROVAL' });
           } catch (e) {}
 
-          // 定時輪詢查詢核准狀態，直到收到 JOIN_APPROVED (15 秒審核超時)
+          // 定時輪詢查詢核准狀態，直到收到 JOIN_APPROVED (30 秒審核超時)
           if (this.guestPollTimer) clearInterval(this.guestPollTimer);
           let pollSeconds = 0;
           this.guestPollTimer = setInterval(() => {
@@ -744,19 +981,33 @@ export class PeerJSWebRTCManager {
               return;
             }
 
-            if (pollSeconds > 15) {
+            if (pollSeconds > P2P_APPROVAL_TIMEOUT_SEC) {
               if (this.guestPollTimer) clearInterval(this.guestPollTimer);
-              console.warn('[Syncine P2P Guest] 等待房主審核逾時 (15s)');
-              this.logger.record('ERROR', '審核逾時 (15s)', 'ERROR');
-              this.close();
-              chrome.runtime.sendMessage({
-                type: 'CS_ROOM_STATE_CHANGED',
-                payload: null
-              } as ExtensionMessage).catch(() => {});
-              chrome.runtime.sendMessage({
-                type: 'CS_CONNECTION_STATUS_CHANGED',
-                payload: { error: 'ERR_P2P_TIMEOUT', code: 'ERR_P2P_TIMEOUT' }
-              } as ExtensionMessage).catch(() => {});
+              console.warn(`[Syncine P2P Guest] 等待房主審核逾時 (${P2P_APPROVAL_TIMEOUT_SEC}s)`);
+              this.logger.record('ERROR', `審核逾時 (${P2P_APPROVAL_TIMEOUT_SEC}s)`, 'ERROR', {
+                code: 'ERR_P2P_APPROVAL_TIMEOUT'
+              });
+              void (async () => {
+                await this.captureActiveStatsBeforeSnapshot();
+                const diagnosticSnapshot = this.getDiagnosticData('ERR_P2P_APPROVAL_TIMEOUT');
+                this.close(false);
+                this.updateStatus('DISCONNECTED', diagnosticSnapshot);
+                this.notifyJoinRequestsChanged();
+                if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                  chrome.runtime.sendMessage({
+                    type: 'CS_ROOM_STATE_CHANGED',
+                    payload: null
+                  } as ExtensionMessage).catch(() => {});
+                  chrome.runtime.sendMessage({
+                    type: 'CS_CONNECTION_STATUS_CHANGED',
+                    payload: {
+                      error: 'ERR_P2P_APPROVAL_TIMEOUT',
+                      code: 'ERR_P2P_APPROVAL_TIMEOUT',
+                      diagnostic: diagnosticSnapshot
+                    }
+                  } as ExtensionMessage).catch(() => {});
+                }
+              })();
               return;
             }
 
@@ -993,21 +1244,27 @@ export class PeerJSWebRTCManager {
   private handleUnexpectedDisconnect(errorCode: string = 'ERR_P2P_CONNECTION_LOST', reason: string = 'P2P 連線中斷') {
     if (this.isLeavingGracefully) return;
     this.logger.record('DISCONNECTED', reason, 'WARN', { errorCode });
-    this.close();
-    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      chrome.runtime
-        .sendMessage({
-          type: 'CS_ROOM_STATE_CHANGED',
-          payload: null
-        } as ExtensionMessage)
-        .catch(() => {});
-      chrome.runtime
-        .sendMessage({
-          type: 'CS_CONNECTION_STATUS_CHANGED',
-          payload: { error: errorCode, code: errorCode }
-        } as ExtensionMessage)
-        .catch(() => {});
-    }
+    void (async () => {
+      await this.captureActiveStatsBeforeSnapshot();
+      const diagnosticSnapshot = this.getDiagnosticData(errorCode);
+      this.close(false);
+      this.updateStatus('DISCONNECTED', diagnosticSnapshot);
+      this.notifyJoinRequestsChanged();
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        chrome.runtime
+          .sendMessage({
+            type: 'CS_ROOM_STATE_CHANGED',
+            payload: null
+          } as ExtensionMessage)
+          .catch(() => {});
+        chrome.runtime
+          .sendMessage({
+            type: 'CS_CONNECTION_STATUS_CHANGED',
+            payload: { error: errorCode, code: errorCode, diagnostic: diagnosticSnapshot }
+          } as ExtensionMessage)
+          .catch(() => {});
+      }
+    })();
   }
 
   // ----------------------------------------------------
@@ -1107,6 +1364,7 @@ export class PeerJSWebRTCManager {
     this.lastActiveActionSenderId = undefined;
     this.hostReconnectAttempts = 0;
     this.guestKnownMemberCount = 2;
+    this.trackedPeerConnections.clear();
     this.status = 'DISCONNECTED';
     if (emitStatus) {
       this.updateStatus('DISCONNECTED');
@@ -1128,14 +1386,26 @@ if (isRuntimeContext && manager) {
         manager
           .createRoom(payload.userId, 0, Boolean(payload?.allowGuestControl), payload?.currentUrl)
           .then((res) => sendResponse({ success: true, ...res }))
-          .catch((err) => sendResponse({ success: false, error: err.message }));
+          .catch((err) =>
+            sendResponse({
+              success: false,
+              error: err.message,
+              diagnostic: manager.getDiagnosticData(err?.message || 'ERR_P2P_SIGNAL_FAILED')
+            })
+          );
         return true;
 
       case 'OFFSCREEN_PEER_JOIN_ROOM':
         manager
           .joinRoom(payload.roomId, payload.userId)
           .then((res) => sendResponse({ success: true, ...res }))
-          .catch((err) => sendResponse({ success: false, error: err.message }));
+          .catch((err) =>
+            sendResponse({
+              success: false,
+              error: err.message,
+              diagnostic: manager.getDiagnosticData(err?.message || 'ERR_P2P_SIGNAL_FAILED')
+            })
+          );
         return true;
 
       case 'OFFSCREEN_APPROVE_JOIN_REQUEST':
@@ -1159,20 +1429,24 @@ if (isRuntimeContext && manager) {
         return false;
 
       case 'OFFSCREEN_CLOSE_P2P':
-        if (payload?.graceful) {
-          manager
-            .leaveRoomGracefully()
-            .then(() => sendResponse({ success: true }))
-            .catch(() => sendResponse({ success: true }));
-          return true;
-        }
-        manager.close(false);
-        sendResponse({ success: true });
-        return false;
+        void (async () => {
+          await manager.captureActiveStatsBeforeSnapshot();
+          const diagnostic = manager.getDiagnosticData();
+          if (payload?.graceful) {
+            await manager.leaveRoomGracefully().catch(() => {});
+          } else {
+            manager.close(false);
+          }
+          sendResponse({ success: true, diagnostic });
+        })();
+        return true;
 
       case 'OFFSCREEN_GET_DIAGNOSTIC':
-        sendResponse({ success: true, data: manager.getDiagnosticData(payload?.errorCode) });
-        return false;
+        void (async () => {
+          await manager.captureActiveStatsBeforeSnapshot();
+          sendResponse({ success: true, data: manager.getDiagnosticData(payload?.errorCode) });
+        })();
+        return true;
 
       default:
         // 非 Offscreen 專屬訊息一律回傳 false，避免 MV3 掛起未回應通道導致 Content Script 拋出 Promise 錯誤

@@ -444,7 +444,7 @@ if ((isTopFrame || isDedicatedIframe) && isSiteActive) {
    - **分類專屬遙測區段 (`### 🔍 分類專屬診斷遙測`)**：
      - `PLATFORM_COMPAT`：僅保留目前分頁 `hostname`（**嚴禁夾帶 pathname / search / hash**）、`platformId` 與支援狀態（正式／通用彩蛋／未收錄）、`playbackConflict` 衝突狀態與近 10 筆 `CONTENTION` 事件。
      - `SYNC_BEHAVIOR`：房間成員狀態與近 15 筆 `SYNC` / `SESSION` / `CONTENTION` 背景狀態機脫敏事件軌跡（含 `deltaMs` 與狀態翻轉）。
-     - `P2P_CONNECTION`：重試次數、`P2PStatus`、ICE 候選者計數摘要（`host` / `srflx` / `relay`）、近 15 筆 `p2pLogger` 分階段脫敏日誌與背景 `SESSION` 事件。
+     - `P2P_CONNECTION`：重試次數、`P2PStatus`、WebRTC 四態快照（`signalingState` / `iceGatheringState` / `iceConnectionState` / `connectionState`）、本機與遠端 ICE 候選者計數摘要（`host` / `srflx` / `prflx` / `relay`）、最終 `candidate-pair` 配對摘要（`localType/proto -> remoteType/proto | state | nominated | rttMs | req/resp`，零 IP 洩漏）、去重後之 STUN/ICE 錯誤摘要（`icecandidateerror`）、近 15 筆 `p2pLogger` 分階段脫敏日誌與背景 `SESSION` 事件。Offscreen 於重試、逾時、異常斷線或關閉前必須先執行 `pc.getStats()`（附 `300ms` 超時保護）並將診斷快照雙寫快取至 Background 記憶體與 `chrome.storage.session`，確保 Offscreen 關閉後查詢報告絕不誤開空白實例且完整保留真實日誌。
    - **URL 長度安全截斷與剪貼簿備援**：預填 URL 之 `body` 參數若超過 `3500` 字元，URL 內自動截斷日誌僅保留摘要與最後 8 筆關鍵事件（標記 `truncated: true`），同時仍將**完整未截斷脫敏報告**寫入剪貼簿並於 Popup 提示使用者可 `Ctrl+V` 補貼。
    - **GitHub 儲存庫配套**：於 `.github/ISSUE_TEMPLATE/` 建置對應範本（`platform-compat.yml`、`sync-behavior.yml`、`p2p-connection.yml`）以統一人工開單與擴充套件跳轉格式。
 
@@ -698,7 +698,7 @@ export interface NavigateToRoomVideoRes {
 * [x] **時間軸跳轉對齊**：主動 SEEK 事件除校準時間戳外，雙向同步發送端之 `paused` 狀態，避免跳轉後接收端定格暫停。
 * [x] **伺服器執行期異常防護與邊界驗證 (P0 防崩潰)**：全面以 `safeHandler` 包裝所有 Socket 事件回呼函式，嚴格校驗 Payload 為非空物件，並配置全域 `uncaughtException` 與 `unhandledRejection` 保護，防止單一惡意/畸形封包崩潰整個 Node.js 伺服器程序。
 * [x] **嚴格房間隔離與防跨房廣播注入 (P0 房間安全)**：伺服器處理 `SYNC_STATE`、`REDIRECT_ROOM`、`TOGGLE_PERMISSION` 與信令轉發時，一律以 `socketToRoom` 映射為唯一房間真理來源，嚴格比對客戶端上報之 `roomId`；若帶有 `targetGuestSocketId`，必須確認目標連線同處於同一房間，徹底杜絕跨房操作與指令注入。
-* [x] **P2P 多人連線競爭修復與雙階段逾時機制 (P0 連線穩定)**：觀眾端修復核准狀態輪詢，握手逾時為 **10 秒**（支援最多 2 次指數退避重試，間隔 1.5s / 3s），連線建立後等待房主審核逾時為 **15 秒**；逾時主動觸發 `ERR_P2P_TIMEOUT` 解鎖介面轉圈並引導改用中繼模式。房主端待審佇列容量上限 30 筆，一律以房主本機接收時間 (`receivedAt`) 判定 30 秒逾期清理，且每筆核准僅單次確定送出 `JOIN_APPROVED`。
+* [x] **P2P 多人連線競爭修復與雙階段逾時機制 (P0 連線穩定)**：觀眾端修復核准狀態輪詢，握手逾時為 **10 秒**（支援最多 2 次指數退避重試，間隔 1.5s / 3s），連線建立後等待房主審核逾時為 **30 秒**（`P2P_APPROVAL_TIMEOUT_SEC = 30`）；逾時主動觸發獨立錯誤碼 **`ERR_P2P_APPROVAL_TIMEOUT`**（歸類於 `NON_REPORTABLE_ERROR_CODES`，與 NAT 打洞逾時 `ERR_P2P_TIMEOUT` 分離）解鎖介面轉圈並提醒房主允許。房主端待審佇列容量上限 30 筆，一律以房主本機接收時間 (`receivedAt`) 判定 30 秒逾期清理，且每筆核准僅單次確定送出 `JOIN_APPROVED`。
 * [x] **P2P 房主權威與特權指令安全過濾 (P0 權限防禦)**：房主端 Offscreen Document 監聽觀眾 DataChannel 時，嚴格丟棄任何觀眾發起之 `REDIRECT_ROOM` 與 `TOGGLE_PERMISSION` 特權指令；當房主關閉「允許觀眾操作」時，一律丟棄觀眾之播放動作（PLAY/PAUSE/SEEK），確保房主權威不被繞過。
 * [x] **房主身分識別防劫持 (P1 resumeToken 機制)**：伺服器建房時簽發不可預測之安全憑證 `resumeToken`，僅房主本地持有；斷線重連寬限期 (Grace Period) 內，客戶端必須攜帶有效之 `resumeToken` 方可重申房主身分，若無 Token 或 Token 不符則一律降級為普通觀眾；原房主離線逾時轉移新房主時，透過私有事件 `HOST_PRIVILEGE_GRANTED` 獨立發送新 Token 給繼任房主，徹底杜絕公開 `userId` 冒名劫持。
 * [x] **密碼學安全隨機亂數 (P1 加密安全)**：後端房號生成全面淘汰 `Math.random()` 改採 Node.js 原生 `crypto.randomInt`；擴充套件端房號與使用者識別碼改採 Web Crypto API `crypto.getRandomValues()`，根除可預測亂數與碰撞風險。
@@ -709,7 +709,7 @@ export interface NavigateToRoomVideoRes {
 * [x] **WebRTC P2P ICE 連線失敗重試與備援機制 (P1 ICE Retry)**：
     1. **多重 STUN 伺服器節點池**：配置 Google 與 Cloudflare 多組 STUN 伺服器，提升受限 NAT 網絡下 Candidate 收集成功率。
     2. **指數退避重試狀態機**：觀眾端握手超時或 ICE 連線失敗時觸發自動重試（最多 2 次，間隔 1.5s / 3s），重試期間保持介面連線狀態同步。
-    3. **友好引導降級**：重試耗盡仍無法打洞穿透時，回報 `ERR_P2P_TIMEOUT` 並引導使用者切換至預設伺服器或自架主機模式。
+    3. **友好引導降級（嚴禁自動代切）**：重試耗盡仍無法打洞穿透或信令失敗（`ERR_P2P_TIMEOUT` / `ERR_P2P_SIGNAL_FAILED`）時，於錯誤橫幅顯示「連線環境問題，建議改用官方同步伺服器」並高亮標記「切換連線模式」及下方連線方式選單，由使用者自行手動切換，系統絕不主動更動使用者當前選單值。
 * [x] **P2P 結構化診斷日誌與 GitHub Issue 一鍵回報 (P1 觀測與隱私安全)**：
     1. **環形記憶體日誌緩衝區**：Offscreen Document 維護長度固定為 60 筆之記憶體 FIFO 佇列，嚴格追蹤 PeerJS 初始化、STUN 探測、信令握手、DataChannel 開啟與重試階段之結構化事件。
     2. **開源隱私零洩漏脫敏 (Privacy First)**：匯出前強制將所有 IPv4（遮蔽後兩段如 `192.168.*.*`）、IPv6、Token 與識別碼（`roomId`、`peerId`、`userId`、`requestId` 遮蔽中間碼如 `WN***RQ`）進行遮蔽清毒，僅記錄 Candidate 類型（host/srflx/relay）與協定。
@@ -724,8 +724,10 @@ export interface NavigateToRoomVideoRes {
    - 伺服器端實施「主動退房立即銷毀」與「非預期突發斷線 60 秒保留寬限期 (Grace Period)」，在寬限期內原房成員重新連線即自動取消消滅計時器，實現平滑無感「回魂」。
 2. **Log 資訊注入攻擊防護 (Log Injection Defense)**：
    - 前後端全面配置日誌清毒輔助函式（`sanitizeLog`），對使用者傳入之 `userId`, `roomId`, `targetUrl`, `reason` 等欄位徹底過濾 CRLF 換行符（`\r\n`）與不可見控制字元，防止偽造日誌行（Log Forging / CRLF Injection）與終端機轉義攻擊，並設定最大截斷長度防止日誌爆破。
-3. **客戶端中繼伺服器按需連線狀態確認 (On-Demand Connectivity Healthcheck)**：
-   - 僅當使用者於控制面板切換至「預設中繼伺服器 (`DEFAULT`)」模式時，才發送非同步 `/health` 健康探測，即時回饋「線上就緒」或「連線異常」狀態；在預設 P2P 與自架主機模式下絕不發送非必要背景 HTTP 請求。
+3. **客戶端官方同步伺服器按需連線狀態確認與房主連線模式習慣記憶 (On-Demand Connectivity Healthcheck & Host Mode Habit)**：
+   - 首次安裝尚未有建房紀錄時，初始連線模式為 `'DEFAULT'`（官方同步伺服器；內部協定枚舉 `'DEFAULT'` 與 `DEF:` 分享碼維持不變，所有語系 UI 顯示文案移除「預設 / Default / デフォルト / 默认」字眼，統一呈現「官方同步伺服器」）。
+   - 新增房主建房習慣持久化鍵值 `syncine_preferred_host_connection_mode`（與 `syncine_preferred_custom_server_url`）：僅於使用者在「建立房間 (Host)」頁籤主動切換連線模式或發起建房時寫入；下次開啟 Popup 即自動採用房主上次選用的模式。觀眾於「加入房間 (Guest)」頁籤貼上邀請碼觸發之臨時模式切換**絕不覆寫**房主記憶，切回建房頁籤時自動還原為房主偏好模式。
+   - 僅當使用者處於「官方同步伺服器 (`DEFAULT`)」模式且未在房內時，才發送非同步 `/health` 健康探測，即時回饋「線上就緒」或「連線異常」狀態；在 P2P 與自架主機模式下絕不發送非必要背景 HTTP 請求。
 4. **客戶端連線模式動態顯示與精簡房內操作**：
    - 於面板右下角動態顯示當前連線模式（`WebRTC P2P` / `官方中繼` / `自架主機`）。
    - 於 P2P 模式說明卡片提供防火牆受阻時改用預設中繼伺服器之清晰指引；房內介面精簡為單一明確之「離開房間」按鈕，移除冗餘技術提示與重複按鈕。

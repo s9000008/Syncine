@@ -135,6 +135,7 @@ const standardCodes = [
   'ERR_SERVER_TIMEOUT',
   'ERR_RATE_LIMITED',
   'ERR_P2P_TIMEOUT',
+  'ERR_P2P_APPROVAL_TIMEOUT',
   'ERR_HOST_ONLY',
   'ERR_SEND_MESSAGE_FAILED',
   'ERR_CUSTOM_IP_REQUIRED',
@@ -214,6 +215,26 @@ for (const file of localeFiles) {
   for (const code of standardCodes) {
     assert(content.includes(`${code}:`), `${file} 包含 ${code} 翻譯`);
   }
+
+  // 驗證 P2P 診斷與官方同步伺服器去「預設」字樣規則 (v2.13.x 優化)
+  assert(
+    content.includes('natEnvHintPrefix:') &&
+      content.includes('natEnvHintHighlight:') &&
+      content.includes('natEnvHintSuffix:') &&
+      content.includes('modeSwitchMarker:'),
+    `${file} 包含 P2P 連線環境提示與標記文案 (natEnvHint* / modeSwitchMarker)`
+  );
+  const defaultBlockMatch = content.match(/default:\s*\{[\s\S]*?\n\s*\},/);
+  assert(
+    Boolean(defaultBlockMatch) &&
+      !/預設|默认|デフォルト|\bdefault\b/i.test(defaultBlockMatch[0].replace(/^\s*default:\s*\{/, '')),
+    `${file} connectionModes.default 顯示文案已完全移除「預設/Default/デフォルト/默认」字樣`
+  );
+  const approvalLineMatch = content.match(/ERR_P2P_APPROVAL_TIMEOUT:\s*['"`]([^'"`]+)['"`]/);
+  assert(
+    Boolean(approvalLineMatch && approvalLineMatch[1].includes('30')),
+    `${file} ERR_P2P_APPROVAL_TIMEOUT 文案正確標示 30 秒逾時`
+  );
 }
 
 // ----------------------------------------------------

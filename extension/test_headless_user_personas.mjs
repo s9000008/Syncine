@@ -160,7 +160,121 @@ async function runHeadlessUserPersonaTests() {
     await popupPageA.click('[data-testid="issue-report-close-btn"]');
     await new Promise((r) => setTimeout(r, 100));
 
-    // 驗證點擊底部「問題回報」依當前連線模式 (預設 P2P) 預選 P2P_CONNECTION，且輸入之「使用者簡述」100% 同步寫入 GitHub 回報網址與報告內容
+    // 切回「加入房間」驗證初始狀態：不顯示「可即時切換」、簡化單行狀態格式「選定官方伺服器：...」、預設官方同步伺服器
+    await popupPageA.evaluate(() => {
+      const joinBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.textContent || '').includes('加入房間')
+      );
+      if (joinBtn) joinBtn.click();
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const initialModeCheck = await popupPageA.evaluate(() => {
+      const select = Array.from(document.querySelectorAll('select')).find((s) =>
+        Boolean(s.querySelector('option[value="DEFAULT"]'))
+      );
+      const selectedVal = select ? select.value : '';
+      const defaultOpt = select ? select.querySelector('option[value="DEFAULT"]') : null;
+      const feedbackEl = document.querySelector('[data-testid="mode-status-feedback"]');
+      const bodyText = document.body.innerText || '';
+      return {
+        selectedVal,
+        defaultOptText: defaultOpt ? defaultOpt.textContent || '' : '',
+        feedbackText: feedbackEl ? feedbackEl.textContent || '' : '',
+        hasRemovedSwitchableHint: bodyText.includes('可即時切換')
+      };
+    });
+    assert(
+      initialModeCheck.selectedVal === 'DEFAULT' &&
+        initialModeCheck.defaultOptText.includes('官方同步伺服器') &&
+        !initialModeCheck.defaultOptText.includes('預設') &&
+        !initialModeCheck.hasRemovedSwitchableHint &&
+        initialModeCheck.feedbackText.includes('選定官方伺服器：'),
+      `[Mode Habit E2E] 初始為官方同步伺服器 (${initialModeCheck.selectedVal})、已移除「預設」與「可即時切換」，且簡化狀態顯示為「${initialModeCheck.feedbackText}」`
+    );
+
+    // 切換至「建立房間」並選取 P2P 驗證房主習慣與分頁記憶持久化，並確認觀眾端貼上 DEF: 碼不污染房主習慣
+    await popupPageA.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const createBtn = buttons.find((b) => (b.textContent || '').includes('建立房間'));
+      if (createBtn) createBtn.click();
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await popupPageA.select('select:has(option[value="DEFAULT"])', 'P2P');
+    await new Promise((r) => setTimeout(r, 250));
+    await popupPageA.reload({ waitUntil: 'domcontentloaded' });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const habitAfterReload = await popupPageA.evaluate(async () => {
+      const stored = await new Promise((res) =>
+        chrome.storage.local.get(['syncine_preferred_host_connection_mode', 'syncine_preferred_active_tab'], res)
+      );
+      const select = Array.from(document.querySelectorAll('select')).find((s) =>
+        Boolean(s.querySelector('option[value="DEFAULT"]'))
+      );
+      const hasCreateBtn = Boolean(document.querySelector('#btn-create-room'));
+      return {
+        storedMode: stored?.syncine_preferred_host_connection_mode || '',
+        storedTab: stored?.syncine_preferred_active_tab || '',
+        hasCreateBtn,
+        uiMode: select ? select.value : ''
+      };
+    });
+    assert(
+      habitAfterReload.storedMode === 'P2P' &&
+        habitAfterReload.uiMode === 'P2P' &&
+        habitAfterReload.storedTab === 'create' &&
+        habitAfterReload.hasCreateBtn,
+      `[Mode Habit E2E] 重開 Popup 自動還原上次分頁 (${habitAfterReload.storedTab}) 與房主連線習慣 (${habitAfterReload.uiMode})`
+    );
+
+    // 切換至「加入房間」並模擬觀眾端貼上 DEF:TEST99 邀請碼 -> Join 分頁切至 DEFAULT，但房主習慣仍保持 P2P
+    await popupPageA.evaluate(() => {
+      const joinBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.textContent || '').includes('加入房間')
+      );
+      if (joinBtn) joinBtn.click();
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await popupPageA.evaluate(() => {
+      const input = document.querySelector('input[type="text"]');
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'DEF:TEST99');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const guestIsolationCheck = await popupPageA.evaluate(async () => {
+      const stored = await new Promise((res) =>
+        chrome.storage.local.get(['syncine_preferred_host_connection_mode', 'syncine_preferred_active_tab'], res)
+      );
+      const getModeSelect = () =>
+        Array.from(document.querySelectorAll('select')).find((s) =>
+          Boolean(s.querySelector('option[value="DEFAULT"]'))
+        );
+      const joinSelectVal = getModeSelect()?.value || '';
+      const createBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.textContent || '').includes('建立房間')
+      );
+      if (createBtn) createBtn.click();
+      await new Promise((r) => setTimeout(r, 120));
+      const createSelectVal = getModeSelect()?.value || '';
+      return {
+        storedMode: stored?.syncine_preferred_host_connection_mode || '',
+        storedTabWhenJoining: stored?.syncine_preferred_active_tab || '',
+        joinSelectVal,
+        createSelectVal
+      };
+    });
+    assert(
+      guestIsolationCheck.joinSelectVal === 'DEFAULT' &&
+        guestIsolationCheck.storedTabWhenJoining === 'join' &&
+        guestIsolationCheck.storedMode === 'P2P' &&
+        guestIsolationCheck.createSelectVal === 'P2P',
+      `[Mode Habit E2E] 觀眾端貼上 DEF: 分享碼不污染房主習慣，且正確記憶加入房間分頁 (join=${guestIsolationCheck.joinSelectVal}, tab=${guestIsolationCheck.storedTabWhenJoining}, storage=${guestIsolationCheck.storedMode}, create=${guestIsolationCheck.createSelectVal})`
+    );
+
+    // 驗證點擊底部「問題回報」依當前連線模式 (P2P) 預選 P2P_CONNECTION，且輸入之「使用者簡述」100% 同步寫入 GitHub 回報網址與報告內容
     await popupPageA.click('[data-testid="footer-feedback-btn"]');
     await new Promise((r) => setTimeout(r, 150));
     await popupPageA.type('[data-testid="issue-summary-input"]', '測試使用者簡述同步到GitHub回報內容999');
@@ -202,8 +316,42 @@ async function runHeadlessUserPersonaTests() {
     await popupPageA.click('[data-testid="issue-report-close-btn"]');
     await new Promise((r) => setTimeout(r, 100));
 
+    // 驗證 P2P 連線失敗 (ERR_P2P_TIMEOUT) 顯示環境問題提示與標記，且絕不自動切換連線模式
+    const workerA = await swTargetA.worker();
+    await workerA.evaluate(() => {
+      chrome.runtime
+        .sendMessage({
+          type: 'CS_CONNECTION_STATUS_CHANGED',
+          payload: { code: 'ERR_P2P_TIMEOUT', error: 'ERR_P2P_TIMEOUT' }
+        })
+        .catch(() => {});
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const p2pFailHintCheck = await popupPageA.evaluate(() => {
+      const hint = document.querySelector('[data-testid="p2p-env-switch-hint"]');
+      const mark = document.querySelector('[data-testid="p2p-highlight-switch-tag"]');
+      const badge = document.querySelector('[data-testid="mode-select-highlight-badge"]');
+      const select = Array.from(document.querySelectorAll('select')).find((s) =>
+        Boolean(s.querySelector('option[value="DEFAULT"]'))
+      );
+      const selectVal = select ? select.value : '';
+      return {
+        hasHint: Boolean(hint),
+        markText: mark ? mark.textContent || '' : '',
+        hasBadge: Boolean(badge),
+        selectVal
+      };
+    });
+    assert(
+      p2pFailHintCheck.hasHint &&
+        p2pFailHintCheck.markText.includes('切換連線模式') &&
+        p2pFailHintCheck.hasBadge &&
+        p2pFailHintCheck.selectVal === 'P2P',
+      `[P2P Failure UX E2E] ERR_P2P_TIMEOUT 顯示連線環境提示與標記 (${p2pFailHintCheck.markText})，且不主動切換連線模式 (select=${p2pFailHintCheck.selectVal})`
+    );
+
     const eggResult = await popupPageA.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.14.1'));
       if (!verSpan) return { success: false };
       verSpan.click();
       verSpan.click();
@@ -308,7 +456,7 @@ async function runHeadlessUserPersonaTests() {
 
     // 觀眾 B 點擊版本號 3 次解鎖
     await popupPageB.evaluate(async () => {
-      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.13.0'));
+      const verSpan = Array.from(document.querySelectorAll('span')).find((s) => s.innerText.includes('v2.14.1'));
       if (verSpan) {
         verSpan.click();
         verSpan.click();

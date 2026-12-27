@@ -7,6 +7,12 @@ interface DiagnosticActionsProps {
   lastErrorCode: string | null;
   diagnosticToast: boolean;
   diagnosticTruncated?: boolean;
+  showP2PEnvSwitchHint?: boolean;
+  p2pEnvHint?: {
+    prefix: string;
+    highlight: string;
+    suffix: string;
+  };
   onDismiss: () => void;
   onReportToGitHub: () => void;
   onCopyDiagnosticReport: () => void;
@@ -23,6 +29,8 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
   lastErrorCode,
   diagnosticToast,
   diagnosticTruncated,
+  showP2PEnvSwitchHint = false,
+  p2pEnvHint,
   onDismiss,
   onReportToGitHub,
   onCopyDiagnosticReport,
@@ -56,6 +64,22 @@ export const DiagnosticActions: React.FC<DiagnosticActionsProps> = ({
           ✕
         </button>
       </div>
+
+      {showP2PEnvSwitchHint && p2pEnvHint && (
+        <div
+          data-testid="p2p-env-switch-hint"
+          className="p-2 rounded-lg bg-amber-950/70 border border-amber-500/50 text-[11px] text-amber-100 leading-relaxed"
+        >
+          <span>{p2pEnvHint.prefix}</span>
+          <mark
+            data-testid="p2p-highlight-switch-tag"
+            className="mx-1 px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-200 border border-amber-400/60 font-bold not-italic"
+          >
+            {p2pEnvHint.highlight}
+          </mark>
+          <span>{p2pEnvHint.suffix}</span>
+        </div>
+      )}
 
       {isReportable && (
         <>

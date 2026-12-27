@@ -7,6 +7,7 @@ interface ConnectionModeCardProps {
   onTabChange: (tab: 'create' | 'join') => void;
   connectionMode: ConnectionMode;
   onConnectionModeChange: (mode: ConnectionMode) => void;
+  highlightModeSwitch?: boolean;
   customServerUrl: string;
   onCustomServerUrlChange: (url: string) => void;
   shareCodeInput: string;
@@ -26,6 +27,7 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
   onTabChange,
   connectionMode,
   onConnectionModeChange,
+  highlightModeSwitch = false,
   customServerUrl,
   onCustomServerUrlChange,
   shareCodeInput,
@@ -75,41 +77,56 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
 
       {activeTab === 'join' && (
         <div className="space-y-3 bg-slate-800/50 p-3.5 rounded-xl border border-slate-700/60">
-          <div className="p-2.5 bg-slate-950/80 rounded-xl border border-slate-800 space-y-2">
-            <div className="flex items-center justify-between">
+          <div
+            className={`p-2.5 bg-slate-950/80 rounded-xl border space-y-2 transition ${
+              highlightModeSwitch ? 'border-amber-400/80 ring-2 ring-amber-400/25' : 'border-slate-800'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
                 <Server className="w-3.5 h-3.5 text-teal-400" />
                 {t.connectionModes.modeLabel}:
               </span>
-              <span className="text-[10px] text-teal-400 font-medium">{t.connectionModes.switchableHint}</span>
+              {highlightModeSwitch && (
+                <span
+                  data-testid="mode-select-highlight-badge"
+                  className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-[10px] font-bold text-amber-200 animate-pulse"
+                >
+                  {t.connectionModes.p2p.modeSwitchMarker}
+                </span>
+              )}
             </div>
 
             <div className="relative">
               <select
                 value={connectionMode}
                 onChange={(e) => onConnectionModeChange(e.target.value as ConnectionMode)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-teal-500 transition appearance-none cursor-pointer pr-8 font-medium"
+                className={`w-full bg-slate-900 border rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-teal-500 transition appearance-none cursor-pointer pr-8 font-medium ${
+                  highlightModeSwitch ? 'border-amber-400' : 'border-slate-700'
+                }`}
               >
-                <option value="P2P">{t.connectionModes.p2p.selectOptionJoin}</option>
                 <option value="DEFAULT">{t.connectionModes.default.selectOption}</option>
+                <option value="P2P">{t.connectionModes.p2p.selectOptionJoin}</option>
                 <option value="CUSTOM_IP">{t.connectionModes.customIp.selectOption}</option>
               </select>
               <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-2 pointer-events-none" />
             </div>
 
             {connectionMode === 'P2P' && (
-              <div className="text-[10px] text-emerald-400/90 flex items-center gap-1 pt-0.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              <div
+                data-testid="mode-status-feedback"
+                className="text-[10px] text-emerald-400/90 flex items-center gap-1 pt-0.5"
+              >
                 <span>{t.connectionModes.p2p.joinFeedback}</span>
               </div>
             )}
             {connectionMode === 'DEFAULT' && (
-              <div className="text-[10px] text-teal-400/90 flex items-center justify-between pt-0.5">
-                <span className="flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse"></span>
-                  <span>{t.connectionModes.default.joinFeedback}</span>
-                </span>
-                <span className="text-[9px] text-slate-400">
+              <div
+                data-testid="mode-status-feedback"
+                className="text-[10px] text-teal-300/95 flex items-center gap-1 pt-0.5 flex-wrap"
+              >
+                <span>{t.connectionModes.default.joinFeedback}</span>
+                <span className="text-slate-200 font-medium">
                   {serverHealth === 'ONLINE'
                     ? `🟢 ${renderServerHealthLabel()}`
                     : serverHealth === 'OFFLINE'
@@ -119,8 +136,10 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
               </div>
             )}
             {connectionMode === 'CUSTOM_IP' && (
-              <div className="text-[10px] text-blue-400/90 flex items-center gap-1 pt-0.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></span>
+              <div
+                data-testid="mode-status-feedback"
+                className="text-[10px] text-blue-400/90 flex items-center gap-1 pt-0.5"
+              >
                 <span>{t.connectionModes.customIp.joinFeedback}</span>
               </div>
             )}
@@ -208,10 +227,7 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
                   <span>{t.roomUi.joiningRoom}</span>
                 </>
               ) : (
-                <>
-                  <Zap className="w-4 h-4" />
-                  <span className="text-sm">{t.roomUi.btnJoin}</span>
-                </>
+                <span className="text-sm">{t.roomUi.btnJoin}</span>
               )}
             </button>
           </div>
@@ -221,21 +237,31 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
       {activeTab === 'create' && (
         <div className="space-y-3 bg-slate-800/50 p-3.5 rounded-xl border border-slate-700/60">
           <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1.5 flex items-center justify-between">
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1.5 flex items-center justify-between gap-1.5">
               <span className="flex items-center gap-1">
                 <Server className="w-3.5 h-3.5 text-emerald-400" />
                 {t.connectionModes.modeLabel}
               </span>
+              {highlightModeSwitch && (
+                <span
+                  data-testid="mode-select-highlight-badge"
+                  className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-[10px] font-bold text-amber-200 animate-pulse"
+                >
+                  {t.connectionModes.p2p.modeSwitchMarker}
+                </span>
+              )}
             </label>
 
             <div className="relative">
               <select
                 value={connectionMode}
                 onChange={(e) => onConnectionModeChange(e.target.value as ConnectionMode)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 transition appearance-none cursor-pointer pr-8"
+                className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 transition appearance-none cursor-pointer pr-8 ${
+                  highlightModeSwitch ? 'border-amber-400 ring-2 ring-amber-400/25' : 'border-slate-700'
+                }`}
               >
-                <option value="P2P">{t.connectionModes.p2p.selectOptionCreate}</option>
                 <option value="DEFAULT">{t.connectionModes.default.selectOption}</option>
+                <option value="P2P">{t.connectionModes.p2p.selectOptionCreate}</option>
                 <option value="CUSTOM_IP">{t.connectionModes.customIp.selectOption}</option>
               </select>
               <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
@@ -332,12 +358,9 @@ export const ConnectionModeCard: React.FC<ConnectionModeCardProps> = ({
                 <span>{t.roomUi.creatingRoom}</span>
               </>
             ) : (
-              <>
-                <Zap className="w-4 h-4" />
-                <span className="text-sm">
-                  {connectionMode === 'P2P' ? t.connectionModes.p2p.btnCreate : t.connectionModes.default.btnCreate}
-                </span>
-              </>
+              <span className="text-sm">
+                {connectionMode === 'P2P' ? t.connectionModes.p2p.btnCreate : t.connectionModes.default.btnCreate}
+              </span>
             )}
           </button>
         </div>
